@@ -114,16 +114,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    fun select(date: LocalDate, video: VideoRef, startMs: Long = 0L) {
+    /** Stores the day's chosen video and second. Only the day editor's Save calls this. */
+    fun saveDay(date: LocalDate, uri: String, name: String, startMs: Long, durationMs: Long) {
         mutateYear { data ->
-            data.copy(selections = data.selections + (date to Selection(video.uri, video.name, startMs, video.durationMs)))
+            data.copy(selections = data.selections + (date to Selection(uri, name, startMs, durationMs)))
         }
-    }
-
-    fun setStart(date: LocalDate, startMs: Long) {
-        val sel = selections[date] ?: return
-        if (sel.startMs == startMs) return
-        mutateYear { data -> data.copy(selections = data.selections + (date to sel.copy(startMs = startMs))) }
     }
 
     /** Called when a player learns the real duration of the selected video. */
@@ -149,10 +144,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Adds videos from the photo picker or another app.
-     * With [forDate] they all go to that day; otherwise each goes to the day it was recorded.
-     * Days without a selection get the new video selected (starting at 0 s).
+     * With [forDate] they all go to that day and nothing is selected (the day editor shows the
+     * first one as an unsaved choice via [onAdded]). Without it, each goes to the day it was
+     * recorded, and days without a selection get it selected from 0 s.
      */
-    fun addPicked(forDate: LocalDate?, uris: List<Uri>) {
+    fun addPicked(forDate: LocalDate?, uris: List<Uri>, onAdded: (List<VideoRef>) -> Unit = {}) {
         if (uris.isEmpty()) return
         val targetYear = year
         viewModelScope.launch {
@@ -162,6 +158,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var noDate = 0
             var otherYear = 0
             var failed = 0
+            val addedRefs = mutableListOf<VideoRef>()
             val zone = ZoneId.systemDefault()
             for (uri in uris) {
                 val ref = try {
@@ -186,15 +183,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val existing = data.picked[day].orEmpty()
                 val picked = if (existing.any { it.uri == ref.uri }) existing else existing + ref
                 var selections = data.selections
-                if (selections[day] == null) {
+                if (forDate == null && selections[day] == null) {
                     selections = selections + (day to Selection(ref.uri, ref.name, 0L, ref.durationMs))
                     autoSelected++
                 }
                 years = years + (targetYear to data.copy(picked = data.picked + (day to picked), selections = selections))
                 added++
+                addedRefs += ref
             }
             persist()
             busy = false
+            onAdded(addedRefs)
+            if (forDate != null && failed == 0) return@launch
             message = buildString {
                 append("Added $added video${if (added == 1) "" else "s"}")
                 if (autoSelected > 0 && forDate == null) append(", $autoSelected day${if (autoSelected == 1) "" else "s"} filled from 0 s")

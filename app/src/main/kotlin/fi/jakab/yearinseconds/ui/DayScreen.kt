@@ -2,6 +2,11 @@
 
 package fi.jakab.yearinseconds.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,8 +36,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -48,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,13 +83,16 @@ import fi.jakab.yearinseconds.data.VideoRef
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
 import kotlin.math.roundToLong
 
 private val TITLE_FORMAT = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault())
 
-/** Pick which video and which second represents [date]. Every change is saved immediately. */
-@AndroidOptIn(UnstableApi::class)
+/**
+ * Pick which video and which second represents [date]. Changes are a draft until Save;
+ * leaving with unsaved changes asks first. Each day gets fresh state (and player).
+ */
 @Composable
 fun DayScreen(
     vm: AppViewModel,
@@ -88,35 +100,93 @@ fun DayScreen(
     onBack: () -> Unit,
     onNavigate: (LocalDate) -> Unit,
 ) {
+    key(date) { DayEditor(vm, date, onBack, onNavigate) }
+}
+
+@AndroidOptIn(UnstableApi::class)
+@Composable
+private fun DayEditor(
+    vm: AppViewModel,
+    date: LocalDate,
+    onBack: () -> Unit,
+    onNavigate: (LocalDate) -> Unit,
+) {
     val context = LocalContext.current
     val candidates = vm.candidates(date)
-    val selection = vm.selections[date]
-    val activeUri = selection?.uri
+    val saved = vm.selections[date]
 
-    val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris -> vm.addPicked(date, uris) }
-    val otherApps = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris -> vm.addPicked(date, uris) }
-
-    // Local slider state so dragging is smooth; committed to the view model when released.
-    var startMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    // Draft, initialised from what is saved.
+    var draftUri by remember { mutableStateOf(saved?.uri) }
+    var startMs by remember { mutableLongStateOf(saved?.startMs ?: 0L) }
+    var durationMs by remember { mutableLongStateOf(saved?.durationMs ?: 0L) }
     var dragging by remember { mutableStateOf(false) }
-    val currentDate by rememberUpdatedState(date)
-    val currentUri by rememberUpdatedState(activeUri)
+    var pendingLeave by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val draftVideo = candidates.firstOrNull { it.uri == draftUri }
+    val dirty = draftUri != saved?.uri || (draftUri != null && startMs != saved?.startMs)
+    val maxStart = (durationMs - CLIP_MS).coerceAtLeast(0L)
 
     val player = remember {
         ExoPlayer.Builder(context).build().apply { repeatMode = Player.REPEAT_MODE_OFF }
     }
+    val currentUri by rememberUpdatedState(draftUri)
+
+    fun chooseVideo(video: VideoRef) {
+        val s = saved
+        if (s != null && s.uri == video.uri) {
+            startMs = s.startMs
+            durationMs = if (s.durationMs > 0) s.durationMs else video.durationMs
+        } else {
+            startMs = 0L
+            durationMs = video.durationMs
+        }
+        draftUri = video.uri
+    }
+
+    fun save() {
+        val uri = draftUri
+        if (uri == null) {
+            vm.clear(date)
+        } else {
+            val name = draftVideo?.name ?: saved?.name ?: "video"
+            vm.saveDay(date, uri, name, startMs, durationMs)
+        }
+    }
+
+    fun discard() {
+        draftUri = saved?.uri
+        startMs = saved?.startMs ?: 0L
+        durationMs = saved?.durationMs ?: 0L
+        player.seekTo(startMs)
+    }
+
+    /** Runs [action] now, or after asking when there are unsaved changes. */
+    fun leave(action: () -> Unit) {
+        if (dirty) pendingLeave = action else action()
+    }
+
+    fun seekAndLoop(ms: Long) {
+        startMs = ms
+        player.seekTo(ms)
+        player.play()
+    }
+
+    BackHandler(enabled = dirty) { pendingLeave = onBack }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris -> vm.addPicked(date, uris) { added -> added.firstOrNull()?.let { chooseVideo(it) } } }
+    val otherApps = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris -> vm.addPicked(date, uris) { added -> added.firstOrNull()?.let { chooseVideo(it) } } }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val d = player.duration
                 if (playbackState == Player.STATE_READY && d != C.TIME_UNSET && d > 0) {
                     durationMs = d
-                    currentUri?.let { vm.updateDuration(currentDate, it, d) }
+                    currentUri?.let { vm.updateDuration(date, it, d) }
                 }
             }
         }
@@ -127,16 +197,15 @@ fun DayScreen(
         }
     }
 
-    // Load the selected video and jump to its chosen second.
-    LaunchedEffect(date, activeUri) {
-        if (activeUri == null || selection == null) {
+    // Load the draft video and jump to its second.
+    LaunchedEffect(draftUri) {
+        val uri = draftUri
+        if (uri == null) {
             player.stop()
             player.clearMediaItems()
             return@LaunchedEffect
         }
-        durationMs = selection.durationMs
-        startMs = selection.clampedStartMs()
-        player.setMediaItem(MediaItem.fromUri(activeUri))
+        player.setMediaItem(MediaItem.fromUri(uri))
         player.prepare()
         player.seekTo(startMs)
         player.play()
@@ -156,31 +225,36 @@ fun DayScreen(
         }
     }
 
-    fun commit(ms: Long) {
-        startMs = ms
-        vm.setStart(date, ms)
-        player.seekTo(ms)
-        player.play()
+    pendingLeave?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingLeave = null },
+            title = { Text("Unsaved changes") },
+            text = { Text("Save the changes for ${date.format(TITLE_FORMAT)}?") },
+            confirmButton = {
+                TextButton(onClick = { save(); pendingLeave = null; action() }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLeave = null; action() }) { Text("Discard") }
+            },
+        )
     }
-
-    val maxStart = (durationMs - CLIP_MS).coerceAtLeast(0L)
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(date.format(TITLE_FORMAT)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { leave(onBack) }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     IconButton(
-                        onClick = { onNavigate(date.minusDays(1)) },
+                        onClick = { leave { onNavigate(date.minusDays(1)) } },
                         enabled = date.dayOfYear > 1,
                     ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous day") }
                     IconButton(
-                        onClick = { onNavigate(date.plusDays(1)) },
+                        onClick = { leave { onNavigate(date.plusDays(1)) } },
                         enabled = date.plusDays(1).year == date.year,
                     ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next day") }
                 },
@@ -200,7 +274,7 @@ fun DayScreen(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
-                if (activeUri != null) {
+                if (draftUri != null) {
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
@@ -213,15 +287,19 @@ fun DayScreen(
                     )
                 } else {
                     Text(
-                        if (candidates.isEmpty()) "No videos for this day yet" else "Tap a video below to use it for this day",
+                        when {
+                            saved != null -> "This day will be left empty when you save"
+                            candidates.isEmpty() -> "No videos for this day yet"
+                            else -> "Tap a video below to use it for this day"
+                        },
                         color = Color.White,
                         modifier = Modifier.padding(24.dp),
                     )
                 }
             }
 
-            if (selection != null) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                if (draftUri != null) {
                     Text(
                         "Second starts at ${formatSeconds(startMs)} of ${if (durationMs > 0) formatSeconds(durationMs) else "?"}",
                         style = MaterialTheme.typography.titleMedium,
@@ -237,7 +315,7 @@ fun DayScreen(
                         },
                         onValueChangeFinished = {
                             dragging = false
-                            commit(startMs.coerceIn(0L, maxStart))
+                            seekAndLoop(startMs.coerceIn(0L, maxStart))
                         },
                         valueRange = 0f..maxStart.toFloat().coerceAtLeast(1f),
                         enabled = maxStart > 0,
@@ -245,13 +323,40 @@ fun DayScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(-1000L to "−1 s", -100L to "−0.1 s", 100L to "+0.1 s", 1000L to "+1 s").forEach { (delta, label) ->
                             OutlinedButton(
-                                onClick = { commit((startMs + delta).coerceIn(0L, maxStart)) },
+                                onClick = { seekAndLoop((startMs + delta).coerceIn(0L, maxStart)) },
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier.weight(1f),
                             ) { Text(label) }
                         }
                     }
-                    TextButton(onClick = { vm.clear(date) }) {
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(onClick = { save() }, enabled = dirty, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.Check, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Save")
+                    }
+                    OutlinedButton(onClick = { discard() }, enabled = dirty, modifier = Modifier.weight(1f)) {
+                        Text("Discard changes")
+                    }
+                }
+                Text(
+                    when {
+                        dirty -> "Unsaved changes"
+                        saved != null -> "Saved"
+                        else -> "Nothing saved for this day"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                if (draftUri != null) {
+                    TextButton(onClick = { draftUri = null }) {
                         Icon(Icons.Filled.Delete, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
                         Text("Leave this day empty")
@@ -272,10 +377,14 @@ fun DayScreen(
                     items(candidates, key = { it.uri }) { video ->
                         CandidateTile(
                             video = video,
-                            selected = video.uri == activeUri,
-                            onClick = { if (video.uri != activeUri) vm.select(date, video) },
-                            onRemove = if (video.source == Source.PICKED) {
-                                { vm.removePicked(date, video.uri) }
+                            selected = video.uri == draftUri,
+                            onClick = { if (video.uri != draftUri) chooseVideo(video) },
+                            // The saved video can't be removed; choose another one or clear the day first.
+                            onRemove = if (video.source == Source.PICKED && video.uri != saved?.uri) {
+                                {
+                                    if (draftUri == video.uri) discard()
+                                    vm.removePicked(date, video.uri)
+                                }
                             } else null,
                         )
                     }
@@ -287,6 +396,7 @@ fun DayScreen(
             ) {
                 FilledTonalButton(
                     onClick = {
+                        copyDateForSearch(context, date)
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     },
                     modifier = Modifier.weight(1f),
@@ -295,14 +405,21 @@ fun DayScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("From Photos")
                 }
-                FilledTonalButton(onClick = { otherApps.launch("video/*") }, modifier = Modifier.weight(1f)) {
+                FilledTonalButton(
+                    onClick = {
+                        copyDateForSearch(context, date)
+                        otherApps.launch("video/*")
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
                     Text("Other apps")
                 }
             }
             Text(
-                "Videos added here are used for this day, whatever their recording date.",
+                "The date is copied when you open Photos: paste it into the search to jump to this day. " +
+                    "Videos added here are used for this day, whatever their recording date.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -310,6 +427,18 @@ fun DayScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+/**
+ * Neither the system photo picker nor Google Photos can be opened at a given date, but both
+ * Google Photos and newer system pickers have a search box that understands dates.
+ * Copy the date in the phone's language so it can be pasted there.
+ */
+private fun copyDateForSearch(context: Context, date: LocalDate) {
+    val text = date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(Locale.getDefault()))
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("Date", text))
+    Toast.makeText(context, "Copied \"$text\", paste it into the search", Toast.LENGTH_SHORT).show()
 }
 
 @Composable

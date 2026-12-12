@@ -17,6 +17,10 @@ Android app that turns a year into a video made of one second per day
     (from 0 s) if it was empty. Added from a day's screen: it goes to that day.
 - **Day editor**: choose the video, then the second with a slider (0.1 s steps) and
   −1 s / −0.1 s / +0.1 s / +1 s buttons. The chosen second loops while you adjust.
+  Nothing is stored until you press **Save**; leaving with unsaved changes asks Save / Discard.
+- **Jumping to a date in Photos**: neither Android's photo picker nor Google Photos can be opened
+  at a given date (no API for it). Instead, opening them from a day copies that date (in the
+  phone's language) to the clipboard, so you can paste it into the search box.
 - **Preview** plays 1 January up to the last filled day; empty days in between are black seconds.
 - **Settings**: date label on/off, date format, bottom-left or bottom-right corner,
   portrait 1080×1920 or landscape 1920×1080, keep or drop the original sound.
@@ -42,6 +46,14 @@ The APK lands in `app\build\outputs\apk\debug\app-debug.apk`. Copy it to the pho
 (allow installing from unknown sources), or with USB debugging: `adb install -r app\build\outputs\apk\debug\app-debug.apk`.
 
 `assembleRelease` also works; it is signed with the debug key since this is a sideloaded personal app.
+
+### Updating without losing data
+
+Installing a newer APK over the old one is an update: saved days, picked videos and settings stay.
+This only works while every build is signed with the same key, i.e. built on the same PC
+(the debug key lives in `%USERPROFILE%\.android\debug.keystore`; back it up if you change PCs).
+A build signed with a different key won't install over the old one, and uninstalling first
+deletes the app's data. Bump `versionCode` in `app/build.gradle.kts` for each new build.
 
 ## Layout
 
