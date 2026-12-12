@@ -5,6 +5,12 @@ import java.time.LocalDate
 /** Length of the clip taken from each day. */
 const val CLIP_MS = 1000L
 
+/** Date label text height, as a fraction of the video's shorter side (preview and export). */
+const val DATE_TEXT_FRACTION = 0.05f
+
+/** Gap between the date label and the video edges, as a fraction of the shorter side. */
+const val DATE_MARGIN_FRACTION = 0.035f
+
 enum class Source { DEVICE, PICKED }
 
 /** A video that can be used for a day. */

@@ -14,6 +14,8 @@ import java.time.LocalDate
 sealed interface Screen {
     data object Home : Screen
     data class Day(val date: LocalDate) : Screen
+    data object Preview : Screen
+    data object Settings : Screen
 }
 
 @Composable
@@ -27,9 +29,9 @@ fun YearApp(vm: AppViewModel = viewModel()) {
             Screen.Home -> HomeScreen(
                 vm = vm,
                 onOpenDay = { screen = Screen.Day(it) },
-                onPreview = {},
+                onPreview = { screen = Screen.Preview },
                 onExport = {},
-                onSettings = {},
+                onSettings = { screen = Screen.Settings },
             )
             is Screen.Day -> DayScreen(
                 vm = vm,
@@ -37,6 +39,8 @@ fun YearApp(vm: AppViewModel = viewModel()) {
                 onBack = goHome,
                 onNavigate = { screen = Screen.Day(it) },
             )
+            Screen.Preview -> PreviewScreen(vm = vm, onBack = goHome)
+            Screen.Settings -> SettingsScreen(vm = vm, onBack = goHome)
         }
     }
 }
