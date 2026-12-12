@@ -16,15 +16,32 @@ import fi.jakab.yearinseconds.data.Source
 import fi.jakab.yearinseconds.data.Store
 import fi.jakab.yearinseconds.data.VideoRef
 import fi.jakab.yearinseconds.data.YearData
+import fi.jakab.yearinseconds.data.buildTimeline
+import fi.jakab.yearinseconds.export.Exporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+sealed interface ExportState {
+    data object Idle : ExportState
+    /** [progress] is 0-100, or null while checking files / saving / unknown. */
+    data class Running(val progress: Int?) : ExportState
+    data class Done(val uri: Uri) : ExportState
+    data class Failed(val error: String) : ExportState
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = Store(app)
     val media = MediaRepository(app)
+    private val exporter = Exporter(app)
 
     var year by mutableIntStateOf(LocalDate.now().year)
         private set
@@ -39,6 +56,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var loaded by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
+        private set
+
+    var exportState by mutableStateOf<ExportState>(ExportState.Idle)
         private set
 
     /** One-shot message for a snackbar. */
@@ -183,6 +203,73 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (failed > 0) append(". $failed could not be opened")
             }
         }
+    }
+
+    fun startExport() {
+        if (exportState is ExportState.Running) return
+        val exportYear = year
+        val timeline = buildTimeline(exportYear, selections)
+        if (timeline.isEmpty()) return
+        val exportSettings = settings
+        exportState = ExportState.Running(null)
+
+        viewModelScope.launch {
+            val unreadable = withContext(Dispatchers.IO) {
+                timeline.filter { e -> e.selection?.let { !media.canOpen(it.uri) } == true }.map { it.date }
+            }
+            if (exportState != ExportState.Running(null)) return@launch // cancelled meanwhile
+            if (unreadable.isNotEmpty()) {
+                exportState = ExportState.Failed(
+                    "The video for these days can no longer be opened: " +
+                        unreadable.joinToString() + ". Pick another video for them or leave them empty."
+                )
+                return@launch
+            }
+
+            val output = File(getApplication<Application>().cacheDir, "export.mp4")
+            val name = "YearInSeconds_${exportYear}_" +
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + ".mp4"
+            try {
+                exporter.start(timeline, exportSettings, output) { result ->
+                    result.onSuccess { file ->
+                        viewModelScope.launch {
+                            exportState = try {
+                                ExportState.Done(media.publishToGallery(file, name))
+                            } catch (e: Exception) {
+                                ExportState.Failed("Saving to the gallery failed: ${e.message ?: e}")
+                            }
+                        }
+                    }.onFailure { e ->
+                        exportState = ExportState.Failed(describe(e))
+                    }
+                }
+            } catch (e: Exception) {
+                exportState = ExportState.Failed(describe(e))
+                return@launch
+            }
+            while (exporter.isRunning) {
+                exportState = ExportState.Running(exporter.progress())
+                delay(500)
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exporter.cancel()
+        exportState = ExportState.Idle
+    }
+
+    fun resetExport() {
+        if (exportState !is ExportState.Running) exportState = ExportState.Idle
+    }
+
+    override fun onCleared() {
+        exporter.cancel()
+    }
+
+    private fun describe(e: Throwable): String {
+        val cause = e.cause?.message?.let { " ($it)" } ?: ""
+        return (e.message ?: e.toString()) + cause
     }
 
     private fun mutateYear(block: (YearData) -> YearData) {

@@ -15,7 +15,8 @@ sealed interface Screen {
     data object Home : Screen
     data class Day(val date: LocalDate) : Screen
     data object Preview : Screen
-    data object Settings : Screen
+    data object Export : Screen
+    data class Settings(val back: Screen) : Screen
 }
 
 @Composable
@@ -23,24 +24,33 @@ fun YearApp(vm: AppViewModel = viewModel()) {
     MaterialTheme(colorScheme = darkColorScheme()) {
         var screen by remember { mutableStateOf<Screen>(Screen.Home) }
         val goHome = { screen = Screen.Home }
-        if (screen != Screen.Home) BackHandler(onBack = goHome)
 
-        when (val s = screen) {
+        val current = screen
+        BackHandler(enabled = current != Screen.Home) {
+            screen = if (current is Screen.Settings) current.back else Screen.Home
+        }
+
+        when (current) {
             Screen.Home -> HomeScreen(
                 vm = vm,
                 onOpenDay = { screen = Screen.Day(it) },
                 onPreview = { screen = Screen.Preview },
-                onExport = {},
-                onSettings = { screen = Screen.Settings },
+                onExport = { vm.resetExport(); screen = Screen.Export },
+                onSettings = { screen = Screen.Settings(back = Screen.Home) },
             )
             is Screen.Day -> DayScreen(
                 vm = vm,
-                date = s.date,
+                date = current.date,
                 onBack = goHome,
                 onNavigate = { screen = Screen.Day(it) },
             )
             Screen.Preview -> PreviewScreen(vm = vm, onBack = goHome)
-            Screen.Settings -> SettingsScreen(vm = vm, onBack = goHome)
+            Screen.Export -> ExportScreen(
+                vm = vm,
+                onBack = goHome,
+                onSettings = { screen = Screen.Settings(back = Screen.Export) },
+            )
+            is Screen.Settings -> SettingsScreen(vm = vm, onBack = { screen = current.back })
         }
     }
 }
