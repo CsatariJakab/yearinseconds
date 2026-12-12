@@ -23,10 +23,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 sealed interface ExportState {
@@ -49,13 +47,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var years by mutableStateOf<Map<Int, YearData>>(emptyMap())
 
+    /** Every video on the phone (all years), by recording day. */
     var deviceVideos by mutableStateOf<Map<LocalDate, List<VideoRef>>>(emptyMap())
         private set
     var hasMediaAccess by mutableStateOf(false)
         private set
     var loaded by mutableStateOf(false)
-        private set
-    var busy by mutableStateOf(false)
         private set
 
     var exportState by mutableStateOf<ExportState>(ExportState.Idle)
@@ -79,7 +76,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Videos usable for [date]: the current selection, picked ones, then ones found on the phone. */
+    /**
+     * Videos offered on a day's screen: its saved selection, videos added with the photo picker
+     * by earlier versions, then the phone's videos recorded that day.
+     */
     fun candidates(date: LocalDate): List<VideoRef> {
         val list = yearData.picked[date].orEmpty() + deviceVideos[date].orEmpty()
         val sel = selections[date]
@@ -95,19 +95,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun reloadDeviceVideos() {
-        val y = year
-        viewModelScope.launch {
-            val found = media.queryDeviceVideos(y)
-            if (y == year) deviceVideos = found
-        }
+        viewModelScope.launch { deviceVideos = media.queryDeviceVideos() }
     }
 
     fun changeYear(delta: Int) {
         year += delta
-        deviceVideos = emptyMap()
-        reloadDeviceVideos()
         persist()
     }
+
+    /** Days of the current year whose saved selection uses [uri]. */
+    fun daysUsing(uri: String): List<LocalDate> =
+        selections.filterValues { it.uri == uri }.keys.sorted()
 
     fun updateSettings(s: OutputSettings) {
         settings = s
@@ -140,69 +138,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             data.copy(picked = picked, selections = selections)
         }
         media.releaseImported(uri)
-    }
-
-    /**
-     * Adds videos from the photo picker or another app.
-     * With [forDate] they all go to that day and nothing is selected (the day editor shows the
-     * first one as an unsaved choice via [onAdded]). Without it, each goes to the day it was
-     * recorded, and days without a selection get it selected from 0 s.
-     */
-    fun addPicked(forDate: LocalDate?, uris: List<Uri>, onAdded: (List<VideoRef>) -> Unit = {}) {
-        if (uris.isEmpty()) return
-        val targetYear = year
-        viewModelScope.launch {
-            busy = true
-            var added = 0
-            var autoSelected = 0
-            var noDate = 0
-            var otherYear = 0
-            var failed = 0
-            val addedRefs = mutableListOf<VideoRef>()
-            val zone = ZoneId.systemDefault()
-            for (uri in uris) {
-                val ref = try {
-                    media.importPicked(uri)
-                } catch (_: Exception) {
-                    failed++
-                    continue
-                }
-                val date = forDate ?: ref.takenAtMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-                if (date == null) {
-                    noDate++
-                    media.releaseImported(ref.uri)
-                    continue
-                }
-                if (date.year != targetYear) {
-                    otherYear++
-                    media.releaseImported(ref.uri)
-                    continue
-                }
-                val day: LocalDate = date
-                val data = years[targetYear] ?: YearData()
-                val existing = data.picked[day].orEmpty()
-                val picked = if (existing.any { it.uri == ref.uri }) existing else existing + ref
-                var selections = data.selections
-                if (forDate == null && selections[day] == null) {
-                    selections = selections + (day to Selection(ref.uri, ref.name, 0L, ref.durationMs))
-                    autoSelected++
-                }
-                years = years + (targetYear to data.copy(picked = data.picked + (day to picked), selections = selections))
-                added++
-                addedRefs += ref
-            }
-            persist()
-            busy = false
-            onAdded(addedRefs)
-            if (forDate != null && failed == 0) return@launch
-            message = buildString {
-                append("Added $added video${if (added == 1) "" else "s"}")
-                if (autoSelected > 0 && forDate == null) append(", $autoSelected day${if (autoSelected == 1) "" else "s"} filled from 0 s")
-                if (noDate > 0) append(". $noDate had no recording date, add those from the day's screen")
-                if (otherYear > 0) append(". $otherYear were not from $targetYear")
-                if (failed > 0) append(". $failed could not be opened")
-            }
-        }
     }
 
     fun startExport() {

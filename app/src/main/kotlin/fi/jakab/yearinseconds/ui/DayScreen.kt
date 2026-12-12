@@ -2,14 +2,7 @@
 
 package fi.jakab.yearinseconds.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn as AndroidOptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,9 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,7 +76,6 @@ import fi.jakab.yearinseconds.data.VideoRef
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -112,8 +104,15 @@ private fun DayEditor(
     onNavigate: (LocalDate) -> Unit,
 ) {
     val context = LocalContext.current
-    val candidates = vm.candidates(date)
     val saved = vm.selections[date]
+    // A video picked in the browser from another day isn't among this day's videos; show it anyway.
+    var browsedVideo by remember { mutableStateOf<VideoRef?>(null) }
+    var browsing by remember { mutableStateOf(false) }
+    val dayVideos = vm.candidates(date)
+    val candidates = browsedVideo
+        ?.takeIf { b -> dayVideos.none { it.uri == b.uri } }
+        ?.let { dayVideos + it }
+        ?: dayVideos
 
     // Draft, initialised from what is saved.
     var draftUri by remember { mutableStateOf(saved?.uri) }
@@ -172,13 +171,8 @@ private fun DayEditor(
     }
 
     BackHandler(enabled = dirty) { pendingLeave = onBack }
-
-    val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris -> vm.addPicked(date, uris) { added -> added.firstOrNull()?.let { chooseVideo(it) } } }
-    val otherApps = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetMultipleContents()
-    ) { uris -> vm.addPicked(date, uris) { added -> added.firstOrNull()?.let { chooseVideo(it) } } }
+    // Registered later, so it wins while the browser is open.
+    BackHandler(enabled = browsing) { browsing = false }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -214,7 +208,7 @@ private fun DayEditor(
     // Loop the chosen second.
     LaunchedEffect(player) {
         while (true) {
-            if (!dragging && currentUri != null) {
+            if (!dragging && !browsing && currentUri != null) {
                 val pastEnd = player.isPlaying && player.currentPosition >= startMs + CLIP_MS
                 if (pastEnd || player.playbackState == Player.STATE_ENDED) {
                     player.seekTo(startMs)
@@ -223,6 +217,26 @@ private fun DayEditor(
             }
             delay(30)
         }
+    }
+
+    // The player keeps its state while the browser covers the editor; just pause it.
+    LaunchedEffect(browsing) {
+        if (browsing) player.pause() else if (draftUri != null) player.play()
+    }
+
+    if (browsing) {
+        VideoBrowser(
+            vm = vm,
+            forDate = date,
+            currentUri = draftUri,
+            onPick = { video ->
+                browsedVideo = video
+                chooseVideo(video)
+                browsing = false
+            },
+            onClose = { browsing = false },
+        )
+        return
     }
 
     pendingLeave?.let { action ->
@@ -289,7 +303,7 @@ private fun DayEditor(
                     Text(
                         when {
                             saved != null -> "This day will be left empty when you save"
-                            candidates.isEmpty() -> "No videos for this day yet"
+                            candidates.isEmpty() -> "No videos recorded on this day. Browse to use one from another day."
                             else -> "Tap a video below to use it for this day"
                         },
                         color = Color.White,
@@ -390,55 +404,23 @@ private fun DayEditor(
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            FilledTonalButton(
+                onClick = { browsing = true },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                FilledTonalButton(
-                    onClick = {
-                        copyDateForSearch(context, date)
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("From Photos")
-                }
-                FilledTonalButton(
-                    onClick = {
-                        copyDateForSearch(context, date)
-                        otherApps.launch("video/*")
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Other apps")
-                }
+                Icon(Icons.Filled.DateRange, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Browse all videos on the phone")
             }
             Text(
-                "The date is copied when you open Photos: paste it into the search to jump to this day. " +
-                    "Videos added here are used for this day, whatever their recording date.",
+                "Opens at this day; you can pick a video recorded on any day.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(24.dp))
         }
     }
-}
-
-/**
- * Neither the system photo picker nor Google Photos can be opened at a given date, but both
- * Google Photos and newer system pickers have a search box that understands dates.
- * Copy the date in the phone's language so it can be pasted there.
- */
-private fun copyDateForSearch(context: Context, date: LocalDate) {
-    val text = date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(Locale.getDefault()))
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText("Date", text))
-    Toast.makeText(context, "Copied \"$text\", paste it into the search", Toast.LENGTH_SHORT).show()
 }
 
 @Composable

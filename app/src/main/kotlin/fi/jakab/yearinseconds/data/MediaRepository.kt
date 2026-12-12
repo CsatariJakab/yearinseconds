@@ -6,25 +6,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.BaseColumns
 import android.provider.MediaStore
-import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.ZoneId
-import java.time.ZoneOffset
-import java.util.UUID
 
-/** Everything that touches the phone's media: scanning, picker imports, saving the result. */
+/** Everything that touches the phone's media: scanning, saving the result. */
 class MediaRepository(private val context: Context) {
 
     private val resolver = context.contentResolver
@@ -44,8 +39,8 @@ class MediaRepository(private val context: Context) {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
-    /** All videos on the device recorded in [year], grouped by local calendar day. */
-    suspend fun queryDeviceVideos(year: Int): Map<LocalDate, List<VideoRef>> = withContext(Dispatchers.IO) {
+    /** All videos on the phone, grouped by the local calendar day they were recorded. */
+    suspend fun queryDeviceVideos(): Map<LocalDate, List<VideoRef>> = withContext(Dispatchers.IO) {
         if (!hasMediaAccess()) return@withContext emptyMap()
         val zone = ZoneId.systemDefault()
         val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -70,7 +65,6 @@ class MediaRepository(private val context: Context) {
                     val ms = if (taken > 0) taken else c.getLong(modCol) * 1000L
                     if (ms <= 0) continue
                     val date = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
-                    if (date.year != year) continue
                     val uri = ContentUris.withAppendedId(collection, c.getLong(idCol))
                     result.getOrPut(date) { mutableListOf() } += VideoRef(
                         uri = uri.toString(),
@@ -85,66 +79,7 @@ class MediaRepository(private val context: Context) {
         result.mapValues { (_, list) -> list.sortedBy { it.takenAtMs } }
     }
 
-    /**
-     * Reads name, recording time and duration of a picked video, then makes sure we can still
-     * open it after an app restart: persist the URI grant if allowed, otherwise copy the file
-     * into app storage.
-     */
-    suspend fun importPicked(uri: Uri): VideoRef = withContext(Dispatchers.IO) {
-        var name = "video"
-        var takenAt: Long? = null
-        var duration = 0L
-
-        runCatching {
-            resolver.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 && !c.isNull(it) }
-                        ?.let { name = c.getString(it) }
-                    c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN).takeIf { it >= 0 && !c.isNull(it) }
-                        ?.let { c.getLong(it).takeIf { v -> v > 0 }?.let { v -> takenAt = v } }
-                    c.getColumnIndex(MediaStore.MediaColumns.DURATION).takeIf { it >= 0 && !c.isNull(it) }
-                        ?.let { duration = c.getLong(it) }
-                }
-            }
-        }
-
-        if (takenAt == null || duration <= 0) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, uri)
-                if (duration <= 0) {
-                    duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull() ?: 0L
-                }
-                if (takenAt == null) {
-                    takenAt = parseMetadataDate(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE))
-                }
-            } catch (_: Exception) {
-                // Metadata is best effort.
-            } finally {
-                runCatching { retriever.release() }
-            }
-        }
-
-        val usableUri = try {
-            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            uri
-        } catch (_: SecurityException) {
-            copyToAppStorage(uri)
-        }
-
-        VideoRef(usableUri.toString(), name, takenAt, duration, Source.PICKED)
-    }
-
-    private fun copyToAppStorage(uri: Uri): Uri {
-        val dir = File(context.filesDir, IMPORT_DIR).apply { mkdirs() }
-        val out = File(dir, "${UUID.randomUUID()}.mp4")
-        val input = resolver.openInputStream(uri) ?: throw IllegalStateException("Cannot open $uri")
-        input.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
-        return Uri.fromFile(out)
-    }
-
-    /** Deletes a copied file if [uri] points into our import folder. */
+    /** Videos added by earlier versions through the photo picker: drop the copy or URI grant. */
     fun releaseImported(uri: String) {
         val parsed = Uri.parse(uri)
         if (parsed.scheme == "file") {
@@ -189,20 +124,7 @@ class MediaRepository(private val context: Context) {
     }
 
     companion object {
+        /** Where versions before 0.3 copied picked videos. */
         private const val IMPORT_DIR = "imported"
-
-        private val METADATA_DATE = Regex("""^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})""")
-
-        /** Parses MediaMetadataRetriever dates like "20260115T123456.000Z" (UTC). */
-        fun parseMetadataDate(raw: String?): Long? {
-            val m = METADATA_DATE.find(raw ?: return null) ?: return null
-            val (y, mo, d, h, mi, s) = m.destructured
-            return runCatching {
-                val ms = LocalDateTime.of(y.toInt(), mo.toInt(), d.toInt(), h.toInt(), mi.toInt(), s.toInt())
-                    .toInstant(ZoneOffset.UTC).toEpochMilli()
-                // Files without a date report 1904/1970.
-                ms.takeIf { y.toInt() >= 1980 }
-            }.getOrNull()
-        }
     }
 }
