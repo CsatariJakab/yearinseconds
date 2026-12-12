@@ -16,18 +16,24 @@ class Store(context: Context) {
     private val tmp = File(context.filesDir, "state.json.tmp")
     private val lock = Mutex()
 
-    suspend fun load(): PersistedState? = withContext(Dispatchers.IO) {
-        lock.withLock {
+    suspend fun load(): PersistedState? = lock.withLock {
+        withContext(Dispatchers.IO) {
             runCatching { if (file.exists()) StateJson.decode(file.readText()) else null }.getOrNull()
         }
     }
 
-    suspend fun save(state: PersistedState) = withContext(Dispatchers.IO) {
+    /**
+     * The lock is taken before switching threads: callers launch saves in order on the main
+     * thread, and the fair mutex keeps that order, so an older snapshot never overwrites a newer one.
+     */
+    suspend fun save(state: PersistedState) {
         lock.withLock {
-            tmp.writeText(StateJson.encode(state))
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                tmp.renameTo(file)
+            withContext(Dispatchers.IO) {
+                tmp.writeText(StateJson.encode(state))
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    tmp.renameTo(file)
+                }
             }
         }
     }
