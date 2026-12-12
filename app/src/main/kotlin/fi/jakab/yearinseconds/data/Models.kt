@@ -1,0 +1,71 @@
+package fi.jakab.yearinseconds.data
+
+import java.time.LocalDate
+
+/** Length of the clip taken from each day. */
+const val CLIP_MS = 1000L
+
+enum class Source { DEVICE, PICKED }
+
+/** A video that can be used for a day. */
+data class VideoRef(
+    val uri: String,
+    val name: String,
+    /** Epoch millis when recorded, null if unknown. */
+    val takenAtMs: Long?,
+    /** 0 if unknown; corrected once a player has loaded the file. */
+    val durationMs: Long,
+    val source: Source,
+)
+
+/** The chosen second for a day. */
+data class Selection(
+    val uri: String,
+    val name: String,
+    val startMs: Long,
+    val durationMs: Long,
+) {
+    /** Start position that still leaves a full second before the end of the video. */
+    fun clampedStartMs(): Long =
+        if (durationMs > CLIP_MS) startMs.coerceIn(0, durationMs - CLIP_MS) else 0L
+}
+
+enum class Corner(val label: String) {
+    BOTTOM_LEFT("Bottom left"),
+    BOTTOM_RIGHT("Bottom right"),
+}
+
+enum class Orientation(val width: Int, val height: Int, val label: String) {
+    PORTRAIT(1080, 1920, "Portrait 1080×1920"),
+    LANDSCAPE(1920, 1080, "Landscape 1920×1080"),
+}
+
+val DATE_PATTERNS = listOf(
+    "d.M.yyyy",
+    "dd.MM.yyyy",
+    "yyyy-MM-dd",
+    "d MMM yyyy",
+    "d MMMM yyyy",
+    "EEE d MMM",
+    "d MMM",
+)
+
+data class OutputSettings(
+    val showDate: Boolean = true,
+    val datePattern: String = DATE_PATTERNS.first(),
+    val corner: Corner = Corner.BOTTOM_RIGHT,
+    val orientation: Orientation = Orientation.PORTRAIT,
+    val keepAudio: Boolean = true,
+)
+
+data class YearData(
+    val selections: Map<LocalDate, Selection> = emptyMap(),
+    /** Videos added through the photo picker / other apps, per day. */
+    val picked: Map<LocalDate, List<VideoRef>> = emptyMap(),
+)
+
+data class PersistedState(
+    val year: Int,
+    val settings: OutputSettings,
+    val years: Map<Int, YearData>,
+)
