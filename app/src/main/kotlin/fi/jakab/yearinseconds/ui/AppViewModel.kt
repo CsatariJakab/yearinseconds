@@ -87,7 +87,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             loaded = true
             refreshAccess()
+            // Store every saved day that has no stored second yet (all years, e.g. saved by
+            // an older version), the open year first.
             ensureClips(year)
+            years.keys.filter { it != year }.sorted().forEach { ensureClips(it) }
         }
     }
 
@@ -187,7 +190,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun projectDayCount(projectYear: Int): Int = years[projectYear]?.selections?.size ?: 0
 
-    /** Cuts every saved second of [forYear] that has no clip or thumbnail yet (e.g. saved by an older version). */
+    /** Queues every saved day of [forYear] whose second isn't stored (or has no thumbnail) yet. */
     private fun ensureClips(forYear: Int) {
         years[forYear]?.selections?.forEach { (date, sel) ->
             if (sel.existingClip() == null || sel.existingThumb() == null) scheduleCut(forYear, date)
