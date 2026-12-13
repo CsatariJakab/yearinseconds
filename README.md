@@ -6,23 +6,35 @@ Android app that turns a year into a video made of one second per day
 ## What it does
 
 - **Calendar** of the year. Each day shows the frame you picked, or a dot if videos exist for it.
-- **Videos come only from the phone's storage**, so everything also previews offline.
-  Videos that exist only in Google Photos need to be downloaded first (open the video, ⋮ → Download).
-  Needs the "videos" permission; Android 14's "selected videos only" also works, but then only
-  the selected videos are visible.
+- **Picking a video for a day** (from that day's screen; whatever is picked is used for that day,
+  whatever its recording date):
+  - **Phone videos**: the app's own browser of every video on the phone, grouped by recording day
+    and opened scrolled to the day being edited. Videos already used on another day are marked.
+  - **Google Photos**: Android's photo picker, which also shows cloud-only Google Photos videos.
+    It always opens at the newest videos (no API can open it at a date).
 - **Day editor**: choose the video, then the second with a slider (0.1 s steps) and
   −1 s / −0.1 s / +0.1 s / +1 s buttons. The chosen second loops while you adjust.
   Nothing is stored until you press **Save**; leaving with unsaved changes asks Save / Discard.
-- **Video browser** (from a day's screen): every video on the phone, grouped by recording day,
-  opened scrolled to the day you came from. Any video can be picked for the day, whatever its date;
-  videos already used on another day are marked.
+- **Stored seconds**: on Save, the chosen second is cut into app storage (about 1-2 MB per day).
+  Preview and export use these clips, so they work offline and keep working if the original is
+  deleted or only in the cloud. Re-editing a day's second needs the original again.
+- **Projects per year**: switch years with the arrows; every year keeps its own days, clips and
+  can be edited any time. Nothing is deleted automatically: "⋮ → Delete <year> project" removes a
+  year's saved seconds and clips (never the original videos).
+- **Calendar** opens at the current month. Its thumbnails are small JPEGs made from the stored
+  clips; it never decodes videos (decoding many full-size videos at once can tie up the phone's
+  hardware decoders and leave every player in the app black). Other video thumbnails are decoded
+  at most two at a time.
 - **Preview** plays 1 January up to the last filled day; empty days in between are black seconds.
 - **Settings**: date label on/off, date format, bottom-left or bottom-right corner,
   portrait 1080×1920 or landscape 1920×1080, keep or drop the original sound.
 - **Export** renders the same thing to an H.264/AAC MP4 with Media3 Transformer and saves it to
   `Movies/YearInSeconds`. HDR clips are tone-mapped to SDR; clips of the other shape get black bars.
 
-Everything you choose is saved on the phone (`files/state.json` in app storage) after every change.
+Everything you choose is saved on the phone (`files/state.json` in app storage) after every change,
+with the previous version kept as `state.json.bak`. Saves from every older version keep loading
+(rules in `StateJson`, checked by `StateJsonCompatTest`: `.\gradlew.bat test`). A save that can't be
+read is copied aside, never overwritten.
 
 ## Building
 
@@ -55,7 +67,7 @@ deletes the app's data. Bump `versionCode` in `app/build.gradle.kts` for each ne
 ```
 app/src/main/kotlin/fi/jakab/yearinseconds/
   data/     Models, JSON persistence (Store), MediaRepository (scan/import/save), Timeline
-  export/   Exporter (Media3 Transformer composition + date overlay)
+  export/   Exporter (year video + date overlay), ClipCutter (stores each day's second)
   ui/       AppViewModel and the Compose screens (Home, Day + VideoBrowser, Preview, Settings, Export)
 app/src/main/res/raw/black_1s.mp4   1 s black clip with silent audio, used for empty days
 ```
@@ -63,8 +75,8 @@ app/src/main/res/raw/black_1s.mp4   1 s black clip with silent audio, used for e
 ## Notes and limits
 
 - Export runs in the app process: keep the app open until it finishes (the screen stays on).
-- If a source video is deleted later, export lists the affected days so you can re-pick them;
-  the preview skips them.
-- Why no Google Photos integration: since March 2025 Google's Library API only exposes media the app
-  uploaded itself, and neither Google's Picker API nor Android's photo picker can open at a date.
-  Days saved with the photo picker in 0.2 keep working; those videos can still be removed from the day.
+- If a day's second couldn't be stored yet (e.g. a cloud-only video picked while offline), the day
+  screen offers to try again; until then preview and export read the original.
+- Google Photos access goes through Android's photo picker: since March 2025 Google's Library API
+  only exposes media the app uploaded itself, and neither Google's Picker API nor Android's photo
+  picker can open at a date.
