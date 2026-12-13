@@ -1,6 +1,7 @@
 package fi.jakab.yearinseconds.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -23,6 +24,8 @@ sealed interface Screen {
 fun YearApp(vm: AppViewModel = viewModel()) {
     MaterialTheme(colorScheme = darkColorScheme()) {
         var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+        // Kept here so the calendar stays where it was when coming back from a day.
+        val calendarState = rememberLazyGridState()
         val goHome = { screen = Screen.Home }
 
         val current = screen
@@ -33,6 +36,7 @@ fun YearApp(vm: AppViewModel = viewModel()) {
         when (current) {
             Screen.Home -> HomeScreen(
                 vm = vm,
+                calendarState = calendarState,
                 onOpenDay = { screen = Screen.Day(it) },
                 onPreview = { screen = Screen.Preview },
                 onExport = { vm.resetExport(); screen = Screen.Export },

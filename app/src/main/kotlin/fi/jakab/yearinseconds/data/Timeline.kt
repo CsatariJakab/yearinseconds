@@ -30,10 +30,14 @@ fun buildTimeline(year: Int, selections: Map<LocalDate, Selection>): List<Timeli
 fun blackClipUri(context: Context): Uri =
     Uri.parse("android.resource://${context.packageName}/${R.raw.black_1s}")
 
-/** The day as a clipped media item: its chosen second, or the black clip. */
+/** The day as a media item: its cut clip, the chosen second of the original, or the black clip. */
 fun TimelineEntry.toMediaItem(blackClip: Uri): MediaItem {
     val sel = selection
         ?: return MediaItem.Builder().setUri(blackClip).setMediaId(date.toString()).build()
+    // The cut clip is exactly the chosen second: use it whole.
+    sel.existingClip()?.let { clip ->
+        return MediaItem.Builder().setUri(Uri.fromFile(clip)).setMediaId(date.toString()).build()
+    }
     val start = sel.clampedStartMs()
     return MediaItem.Builder()
         .setUri(sel.uri)

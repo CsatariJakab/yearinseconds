@@ -1,5 +1,6 @@
 package fi.jakab.yearinseconds.data
 
+import java.io.File
 import java.time.LocalDate
 
 /** Length of the clip taken from each day. */
@@ -30,10 +31,25 @@ data class Selection(
     val name: String,
     val startMs: Long,
     val durationMs: Long,
+    /**
+     * The chosen second cut out into app storage (absolute path), so preview and export
+     * work offline and don't depend on the original. Null until cut.
+     */
+    val clipPath: String? = null,
+    /** Small JPEG of the clip's first frame, for the calendar (no video decoding there). */
+    val thumbPath: String? = null,
 ) {
     /** Start position that still leaves a full second before the end of the video. */
-    fun clampedStartMs(): Long =
-        if (durationMs > CLIP_MS) startMs.coerceIn(0, durationMs - CLIP_MS) else 0L
+    fun clampedStartMs(): Long = when {
+        durationMs <= 0 -> startMs.coerceAtLeast(0) // duration unknown: trust the stored start
+        durationMs <= CLIP_MS -> 0L
+        else -> startMs.coerceIn(0, durationMs - CLIP_MS)
+    }
+
+    /** The cut clip, if it exists on disk. */
+    fun existingClip(): File? = clipPath?.let { File(it) }?.takeIf { it.exists() }
+
+    fun existingThumb(): File? = thumbPath?.let { File(it) }?.takeIf { it.exists() }
 }
 
 enum class Corner(val label: String) {

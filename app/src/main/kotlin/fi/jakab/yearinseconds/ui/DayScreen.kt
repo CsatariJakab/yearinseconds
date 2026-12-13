@@ -3,6 +3,9 @@
 package fi.jakab.yearinseconds.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn as AndroidOptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -65,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -120,6 +125,7 @@ private fun DayEditor(
     var durationMs by remember { mutableLongStateOf(saved?.durationMs ?: 0L) }
     var dragging by remember { mutableStateOf(false) }
     var pendingLeave by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var playerError by remember { mutableStateOf<String?>(null) }
 
     val draftVideo = candidates.firstOrNull { it.uri == draftUri }
     val dirty = draftUri != saved?.uri || (draftUri != null && startMs != saved?.startMs)
@@ -174,6 +180,10 @@ private fun DayEditor(
     // Registered later, so it wins while the browser is open.
     BackHandler(enabled = browsing) { browsing = false }
 
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) vm.addPickedToDay(date, uri) { chooseVideo(it) } }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -182,6 +192,10 @@ private fun DayEditor(
                     durationMs = d
                     currentUri?.let { vm.updateDuration(date, it, d) }
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playerError = error.errorCodeName + (error.cause?.message?.let { ": $it" } ?: "")
             }
         }
         player.addListener(listener)
@@ -193,6 +207,7 @@ private fun DayEditor(
 
     // Load the draft video and jump to its second.
     LaunchedEffect(draftUri) {
+        playerError = null
         val uri = draftUri
         if (uri == null) {
             player.stop()
@@ -313,6 +328,13 @@ private fun DayEditor(
             }
 
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                playerError?.let {
+                    Text(
+                        "Can't play this video ($it)",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 if (draftUri != null) {
                     Text(
                         "Second starts at ${formatSeconds(startMs)} of ${if (durationMs > 0) formatSeconds(durationMs) else "?"}",
@@ -359,16 +381,28 @@ private fun DayEditor(
                         Text("Discard changes")
                     }
                 }
+                val cutFailed = !dirty && date in vm.cutFailed
                 Text(
                     when {
                         dirty -> "Unsaved changes"
-                        saved != null -> "Saved"
-                        else -> "Nothing saved for this day"
+                        saved == null -> "Nothing saved for this day"
+                        date in vm.cutting -> "Saved, storing the second on the phone…"
+                        saved.existingClip() != null -> "Saved, the second is stored on the phone"
+                        cutFailed -> "Saved, but the second couldn't be stored yet: the original video " +
+                            "must be reachable (needs internet if it's only in Google Photos)"
+                        else -> "Saved"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        dirty -> MaterialTheme.colorScheme.primary
+                        cutFailed -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.padding(top = 4.dp),
                 )
+                if (cutFailed) {
+                    TextButton(onClick = { vm.retryCut(date) }) { Text("Try again") }
+                }
                 if (draftUri != null) {
                     TextButton(onClick = { draftUri = null }) {
                         Icon(Icons.Filled.Delete, contentDescription = null)
@@ -404,16 +438,29 @@ private fun DayEditor(
                     }
                 }
             }
-            FilledTonalButton(
-                onClick = { browsing = true },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Filled.DateRange, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Browse all videos on the phone")
+                FilledTonalButton(onClick = { browsing = true }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.DateRange, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Phone videos")
+                }
+                FilledTonalButton(
+                    onClick = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Google Photos")
+                }
             }
             Text(
-                "Opens at this day; you can pick a video recorded on any day.",
+                "Phone videos opens at this day. Google Photos also shows videos that are only in the " +
+                    "cloud. Any video can be used for this day, whatever its date.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),

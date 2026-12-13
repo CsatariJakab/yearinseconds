@@ -10,15 +10,29 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 
-/** Persists everything the user chose to a single JSON file in app-private storage. */
+/**
+ * Persists everything the user chose to a single JSON file in app-private storage
+ * (`files/state.json`), keeping the previous version as `state.json.bak`.
+ * A file that can't be read is never overwritten: it is copied aside first.
+ */
 class Store(context: Context) {
-    private val file = File(context.filesDir, "state.json")
-    private val tmp = File(context.filesDir, "state.json.tmp")
+    private val dir = context.filesDir
+    private val file = File(dir, "state.json")
+    private val backup = File(dir, "state.json.bak")
+    private val tmp = File(dir, "state.json.tmp")
     private val lock = Mutex()
 
     suspend fun load(): PersistedState? = lock.withLock {
         withContext(Dispatchers.IO) {
-            runCatching { if (file.exists()) StateJson.decode(file.readText()) else null }.getOrNull()
+            for (source in listOf(file, backup)) {
+                if (!source.exists()) continue
+                try {
+                    return@withContext StateJson.decode(source.readText())
+                } catch (_: Exception) {
+                    runCatching { source.copyTo(File(dir, "${source.name}.unreadable-${System.currentTimeMillis()}")) }
+                }
+            }
+            null
         }
     }
 
@@ -30,20 +44,36 @@ class Store(context: Context) {
         lock.withLock {
             withContext(Dispatchers.IO) {
                 tmp.writeText(StateJson.encode(state))
+                if (file.exists()) {
+                    backup.delete()
+                    file.renameTo(backup)
+                }
                 if (!tmp.renameTo(file)) {
-                    file.delete()
-                    tmp.renameTo(file)
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
                 }
             }
         }
     }
 }
 
+/**
+ * The save format. COMPATIBILITY RULES (every older save must keep loading):
+ * - Only add fields, always optional, with a default that means "not there yet".
+ * - Never rename or remove a field, never change what a value means; if that is ever
+ *   unavoidable, bump [VERSION] and convert older versions in [decode].
+ * - One unreadable entry is skipped instead of failing the whole file.
+ *
+ * Version 1 (app 0.1–0.4): 0.4 added the optional selection fields clipPath and thumbPath;
+ * selections without them get their clip cut on the next start.
+ */
 internal object StateJson {
+
+    const val VERSION = 1
 
     fun encode(s: PersistedState): String {
         val root = JSONObject()
-        root.put("version", 1)
+        root.put("version", VERSION)
         root.put("year", s.year)
         root.put("settings", JSONObject().apply {
             put("showDate", s.settings.showDate)
@@ -61,6 +91,8 @@ internal object StateJson {
                     put("name", sel.name)
                     put("startMs", sel.startMs)
                     put("durationMs", sel.durationMs)
+                    if (sel.clipPath != null) put("clipPath", sel.clipPath)
+                    if (sel.thumbPath != null) put("thumbPath", sel.thumbPath)
                 })
             }
             val picked = JSONObject()
@@ -93,27 +125,33 @@ internal object StateJson {
         val yearsJson = root.optJSONObject("years") ?: JSONObject()
         for (yearKey in yearsJson.keys()) {
             val year = yearKey.toIntOrNull() ?: continue
-            val y = yearsJson.getJSONObject(yearKey)
+            val y = yearsJson.optJSONObject(yearKey) ?: continue
 
             val selections = HashMap<LocalDate, Selection>()
             val selJson = y.optJSONObject("selections") ?: JSONObject()
             for (dateKey in selJson.keys()) {
                 val date = parseDate(dateKey) ?: continue
-                val o = selJson.getJSONObject(dateKey)
-                selections[date] = Selection(
-                    uri = o.getString("uri"),
-                    name = o.optString("name", "video"),
-                    startMs = o.optLong("startMs", 0L),
-                    durationMs = o.optLong("durationMs", 0L),
-                )
+                selections[date] = runCatching {
+                    val o = selJson.getJSONObject(dateKey)
+                    Selection(
+                        uri = o.getString("uri"),
+                        name = o.optString("name", "video"),
+                        startMs = o.optLong("startMs", 0L),
+                        durationMs = o.optLong("durationMs", 0L),
+                        clipPath = if (o.has("clipPath")) o.getString("clipPath") else null,
+                        thumbPath = if (o.has("thumbPath")) o.getString("thumbPath") else null,
+                    )
+                }.getOrNull() ?: continue
             }
 
             val picked = HashMap<LocalDate, List<VideoRef>>()
             val pickedJson = y.optJSONObject("picked") ?: JSONObject()
             for (dateKey in pickedJson.keys()) {
                 val date = parseDate(dateKey) ?: continue
-                val arr = pickedJson.getJSONArray(dateKey)
-                picked[date] = (0 until arr.length()).map { videoFromJson(arr.getJSONObject(it)) }
+                val arr = pickedJson.optJSONArray(dateKey) ?: continue
+                picked[date] = (0 until arr.length()).mapNotNull { i ->
+                    runCatching { videoFromJson(arr.getJSONObject(i)) }.getOrNull()
+                }
             }
             years[year] = YearData(selections, picked)
         }

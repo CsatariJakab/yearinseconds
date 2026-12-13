@@ -6,11 +6,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.BaseColumns
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,7 +21,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** Everything that touches the phone's media: scanning, saving the result. */
+/** Everything that touches the phone's media: scanning, picker imports, saving the result. */
 class MediaRepository(private val context: Context) {
 
     private val resolver = context.contentResolver
@@ -79,7 +81,46 @@ class MediaRepository(private val context: Context) {
         result.mapValues { (_, list) -> list.sortedBy { it.takenAtMs } }
     }
 
-    /** Videos added by earlier versions through the photo picker: drop the copy or URI grant. */
+    /**
+     * Name, recording time and duration of a video from the photo picker. Keeps read access
+     * across restarts where the picker allows it; the chosen second is cut into app storage on
+     * Save anyway, so the original is only needed again for re-editing.
+     */
+    suspend fun importPicked(uri: Uri): VideoRef = withContext(Dispatchers.IO) {
+        var name = "video"
+        var takenAt: Long? = null
+        var duration = 0L
+
+        runCatching {
+            resolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 && !c.isNull(it) }
+                        ?.let { name = c.getString(it) }
+                    c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN).takeIf { it >= 0 && !c.isNull(it) }
+                        ?.let { c.getLong(it).takeIf { v -> v > 0 }?.let { v -> takenAt = v } }
+                    c.getColumnIndex(MediaStore.MediaColumns.DURATION).takeIf { it >= 0 && !c.isNull(it) }
+                        ?.let { duration = c.getLong(it) }
+                }
+            }
+        }
+        if (duration <= 0) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+            } catch (_: Exception) {
+                // Best effort; the player reports the real duration later.
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+
+        VideoRef(uri.toString(), name, takenAt, duration, Source.PICKED)
+    }
+
+    /** A picked video was removed: drop its URI grant (or the full copy made by version 0.2). */
     fun releaseImported(uri: String) {
         val parsed = Uri.parse(uri)
         if (parsed.scheme == "file") {
@@ -124,7 +165,7 @@ class MediaRepository(private val context: Context) {
     }
 
     companion object {
-        /** Where versions before 0.3 copied picked videos. */
+        /** Where version 0.2 copied picked videos. */
         private const val IMPORT_DIR = "imported"
     }
 }
