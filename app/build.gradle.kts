@@ -13,8 +13,8 @@ android {
         // Android 10+: scoped storage APIs (RELATIVE_PATH, IS_PENDING, loadThumbnail) without legacy branches.
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     buildTypes {
@@ -35,6 +35,7 @@ android {
     }
 
     sourceSets["main"].java.srcDirs("src/main/kotlin")
+    sourceSets["test"].java.srcDirs("src/test/kotlin")
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -75,4 +76,8 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+
+    testImplementation(libs.junit)
+    // Android's org.json is a stub in local unit tests; use the real implementation there.
+    testImplementation(libs.org.json)
 }
