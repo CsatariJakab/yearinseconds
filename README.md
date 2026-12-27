@@ -26,6 +26,11 @@ Android app that turns a year into a video made of a short moment per day
 - **Projects per year**: switch years with the arrows; every year keeps its own days, clips and
   can be edited any time. Nothing is deleted automatically: "⋮ → Delete <year> project" removes a
   year's saved seconds and clips (never the original videos).
+- **Daily reminder** (optional, off by default): a notification around a chosen time, only on days
+  without a video; tapping it opens that day. Asked once after installing or updating, changeable
+  in Settings. It uses an inexact alarm, so Android may deliver it a little late to save battery,
+  and it is re-scheduled after a reboot or an app update.
+- **About** at the bottom of Settings shows the installed version.
 - **Calendar** opens at the current month. Its thumbnails are small JPEGs made from the stored
   clips; it never decodes videos (decoding many full-size videos at once can tie up the phone's
   hardware decoders and leave every player in the app black). Other video thumbnails are decoded
@@ -67,6 +72,13 @@ This only works while every build is signed with the same key, i.e. built on the
 (the debug key lives in `%USERPROFILE%\.android\debug.keystore`; back it up if you change PCs).
 A build signed with a different key won't install over the old one, and uninstalling first
 deletes the app's data. Bump `versionCode` in `app/build.gradle.kts` for each new build.
+
+## Versions
+
+`MAJOR.MINOR.PATCH`, set in one place (`appVersion` in `app/build.gradle.kts`):
+MAJOR for huge changes (e.g. projects that can't be carried over as they are), MINOR for new
+features or bigger changes, PATCH for small changes and fixes. The build number is derived from it
+(0.6.0 -> 600, 1.2.3 -> 10203), so it always grows and every new APK installs over the old one.
 
 ## Layout
 
