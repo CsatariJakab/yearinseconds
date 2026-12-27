@@ -41,6 +41,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import fi.jakab.yearinseconds.data.buildTimeline
 import fi.jakab.yearinseconds.data.dateFormatter
+import fi.jakab.yearinseconds.data.emptyDaysUpToLast
+import fi.jakab.yearinseconds.data.formatLength
+import fi.jakab.yearinseconds.data.totalMs
 
 @Composable
 fun ExportScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) {
@@ -48,7 +51,8 @@ fun ExportScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) {
     val state = vm.exportState
     val running = state is ExportState.Running
     val timeline = buildTimeline(vm.year, vm.selections)
-    val filled = timeline.count { it.selection != null }
+    val emptyDays = emptyDaysUpToLast(vm.year, vm.selections)
+    val totalMs = timeline.totalMs(vm.settings.defaultLengthMs)
     val settings = vm.settings
 
     // Transformer only runs while the app is alive; keep the screen on meanwhile.
@@ -87,7 +91,15 @@ fun ExportScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) {
                         val last = timeline.last().date
                         Text("${first.format(dateFormatter("d MMM"))} – ${last.format(dateFormatter("d MMM yyyy"))}",
                             style = MaterialTheme.typography.titleMedium)
-                        Text("${timeline.size} seconds (${formatLength(timeline.size)}): $filled filled, ${timeline.size - filled} black")
+                        Text("${timeline.size} days, ${formatLength(totalMs)} long")
+                        if (emptyDays > 0) {
+                            Text(
+                                "Not every day is filled: $emptyDays day${if (emptyDays == 1) "" else "s"} " +
+                                    "up to ${last.format(dateFormatter("d MMM"))} ${if (emptyDays == 1) "has" else "have"} " +
+                                    "no video and ${if (emptyDays == 1) "is" else "are"} skipped.",
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
                     }
                     Text(settings.orientation.label + if (settings.keepAudio) ", with sound" else ", muted")
                     Text(
@@ -156,7 +168,6 @@ private fun StartButton(enabled: Boolean, label: String = "Create video", onClic
     Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label) }
 }
 
-private fun formatLength(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
 
 private fun openVideo(context: Context, uri: Uri) {
     val intent = Intent(Intent.ACTION_VIEW)

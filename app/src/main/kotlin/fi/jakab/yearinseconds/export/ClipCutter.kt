@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -14,11 +15,12 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import fi.jakab.yearinseconds.data.CLIP_MS
+import fi.jakab.yearinseconds.data.CropRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -27,14 +29,15 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Cuts one second out of a video into its own small MP4 (H.264/AAC, HDR tone-mapped to SDR).
- * Keeps the original resolution but caps the bitrate, so a clip is roughly 1-2 MB.
+ * Cuts a day's moment out of a video into its own small MP4 (H.264/AAC, HDR tone-mapped to SDR),
+ * with the day's crop and volume applied, so preview and export can use it as it is.
+ * Keeps the original resolution but caps the bitrate (about 1-2 MB per second).
  * Must be called from the main thread (Transformer requirement).
  */
 @OptIn(UnstableApi::class)
 class ClipCutter(private val context: Context) {
 
-    suspend fun cut(source: Uri, startMs: Long, output: File) {
+    suspend fun cut(source: Uri, startMs: Long, lengthMs: Long, crop: CropRect?, volume: Float, output: File) {
         output.parentFile?.mkdirs()
         output.delete()
 
@@ -43,11 +46,14 @@ class ClipCutter(private val context: Context) {
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(startMs)
-                    .setEndPositionMs(startMs + CLIP_MS)
+                    .setEndPositionMs(startMs + lengthMs)
                     .build()
             )
             .build()
-        val composition = Composition.Builder(EditedMediaItemSequence(listOf(EditedMediaItem.Builder(item).build())))
+        val edited = EditedMediaItem.Builder(item)
+            .setEffects(Effects(listOfNotNull(volumeProcessor(volume)), listOfNotNull<Effect>(cropEffect(crop))))
+            .build()
+        val composition = Composition.Builder(EditedMediaItemSequence(listOf(edited)))
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
         val encoders = DefaultEncoderFactory.Builder(context)

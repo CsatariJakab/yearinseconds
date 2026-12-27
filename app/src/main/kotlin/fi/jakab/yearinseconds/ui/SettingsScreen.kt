@@ -86,6 +86,18 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
 
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
+            SectionTitle("Default length per day")
+            SecondsField(s.defaultLengthMs, { vm.updateSettings(vm.settings.copy(defaultLengthMs = it)) })
+            Text(
+                "Any length, e.g. 1.5 or 2. Days with their own length keep it, and a day whose video " +
+                    "is shorter uses the whole video. Changing this re-stores the affected days in the background.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
             SectionTitle("Video shape")
             Orientation.entries.forEach { o ->
                 RadioRow(

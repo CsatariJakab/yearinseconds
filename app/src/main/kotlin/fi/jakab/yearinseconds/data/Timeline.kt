@@ -1,51 +1,53 @@
 package fi.jakab.yearinseconds.data
 
-import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
-import fi.jakab.yearinseconds.R
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** One second of the final video. */
-data class TimelineEntry(val date: LocalDate, val selection: Selection?)
+/** One day of the final video. */
+data class TimelineEntry(val date: LocalDate, val selection: Selection)
 
-/**
- * Every day from 1 January up to the last day that has a selection.
- * Days in between without a selection stay in the list and become black seconds.
- */
-fun buildTimeline(year: Int, selections: Map<LocalDate, Selection>): List<TimelineEntry> {
-    val last = selections.keys.filter { it.year == year }.maxOrNull() ?: return emptyList()
-    val out = ArrayList<TimelineEntry>(last.dayOfYear)
-    var day = LocalDate.of(year, 1, 1)
-    while (!day.isAfter(last)) {
-        out += TimelineEntry(day, selections[day])
-        day = day.plusDays(1)
-    }
-    return out
+/** The filled days of [year], in date order. Empty days are left out of the video. */
+fun buildTimeline(year: Int, selections: Map<LocalDate, Selection>): List<TimelineEntry> =
+    selections.filterKeys { it.year == year }
+        .toSortedMap()
+        .map { (date, sel) -> TimelineEntry(date, sel) }
+
+/** Days without a video between 1 January and the last filled day (they are skipped). */
+fun emptyDaysUpToLast(year: Int, selections: Map<LocalDate, Selection>): Int {
+    val filled = selections.keys.filter { it.year == year }
+    val last = filled.maxOrNull() ?: return 0
+    return last.dayOfYear - filled.size
 }
 
-/** The bundled 1 s black clip (with silent audio) used for empty days. */
-fun blackClipUri(context: Context): Uri =
-    Uri.parse("android.resource://${context.packageName}/${R.raw.black_1s}")
+/** Total length of the video in milliseconds. */
+fun List<TimelineEntry>.totalMs(defaultLengthMs: Long): Long =
+    sumOf { it.selection.effectiveLengthMs(defaultLengthMs) }
 
-/** The day as a media item: its cut clip, the chosen second of the original, or the black clip. */
-fun TimelineEntry.toMediaItem(blackClip: Uri): MediaItem {
-    val sel = selection
-        ?: return MediaItem.Builder().setUri(blackClip).setMediaId(date.toString()).build()
-    // The cut clip is exactly the chosen second: use it whole.
-    sel.existingClip()?.let { clip ->
+/**
+ * The day for the preview player: its stored clip (already cut, cropped and volume-adjusted),
+ * else the chosen part of the original.
+ */
+fun TimelineEntry.toPreviewItem(defaultLengthMs: Long): MediaItem {
+    selection.existingClip()?.let { clip ->
         return MediaItem.Builder().setUri(Uri.fromFile(clip)).setMediaId(date.toString()).build()
     }
-    val start = sel.clampedStartMs()
+    return originalItem(selection, defaultLengthMs, date.toString())
+}
+
+/** The chosen part of the original video as a clipped media item. */
+fun originalItem(sel: Selection, defaultLengthMs: Long, mediaId: String = ""): MediaItem {
+    val length = sel.effectiveLengthMs(defaultLengthMs)
+    val start = sel.clampedStartMs(length)
     return MediaItem.Builder()
         .setUri(sel.uri)
-        .setMediaId(date.toString())
+        .setMediaId(mediaId)
         .setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(start)
-                .setEndPositionMs(start + CLIP_MS)
+                .setEndPositionMs(start + length)
                 .build()
         )
         .build()
@@ -54,3 +56,8 @@ fun TimelineEntry.toMediaItem(blackClip: Uri): MediaItem {
 fun dateFormatter(pattern: String): DateTimeFormatter =
     runCatching { DateTimeFormatter.ofPattern(pattern, Locale.getDefault()) }
         .getOrDefault(DateTimeFormatter.ISO_LOCAL_DATE)
+
+fun formatLength(ms: Long): String {
+    val totalSeconds = (ms + 500) / 1000
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}

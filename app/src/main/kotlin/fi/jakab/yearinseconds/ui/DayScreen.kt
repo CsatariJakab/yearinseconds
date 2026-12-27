@@ -40,6 +40,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,18 +74,27 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.VideoSize
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import fi.jakab.yearinseconds.data.CLIP_MS
+import fi.jakab.yearinseconds.data.CropRect
+import fi.jakab.yearinseconds.data.MAX_VOLUME
+import fi.jakab.yearinseconds.data.fitCrop
+import fi.jakab.yearinseconds.data.normalizedRatio
 import fi.jakab.yearinseconds.data.Source
 import fi.jakab.yearinseconds.data.VideoRef
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
+import kotlin.math.log10
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private val TITLE_FORMAT = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault())
@@ -123,28 +136,61 @@ private fun DayEditor(
     var draftUri by remember { mutableStateOf(saved?.uri) }
     var startMs by remember { mutableLongStateOf(saved?.startMs ?: 0L) }
     var durationMs by remember { mutableLongStateOf(saved?.durationMs ?: 0L) }
+    /** This day's own length; null = the default from settings. */
+    var lengthOverride by remember { mutableStateOf(saved?.lengthMs) }
+    var volume by remember { mutableFloatStateOf(saved?.volume ?: 1f) }
+    var crop by remember { mutableStateOf(saved?.crop) }
+    var cropMode by remember { mutableStateOf(false) }
+    /** Crop shape lock in pixels (width / height), null = free. */
+    var cropLock by remember { mutableStateOf<Float?>(null) }
+    /** Width / height of the picture as shown, 0 until the player knows it. */
+    var videoAspect by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
     var pendingLeave by remember { mutableStateOf<(() -> Unit)?>(null) }
     var playerError by remember { mutableStateOf<String?>(null) }
 
+    val defaultLength = vm.settings.defaultLengthMs
+    val wantedLength = lengthOverride ?: defaultLength
+    val effectiveLength = if (durationMs > 0) min(wantedLength, durationMs) else wantedLength
     val draftVideo = candidates.firstOrNull { it.uri == draftUri }
-    val dirty = draftUri != saved?.uri || (draftUri != null && startMs != saved?.startMs)
-    val maxStart = (durationMs - CLIP_MS).coerceAtLeast(0L)
+    val dirty = draftUri != saved?.uri || (
+        draftUri != null && (
+            startMs != saved?.startMs ||
+                lengthOverride != saved?.lengthMs ||
+                volume != (saved?.volume ?: 1f) ||
+                crop?.takeUnless { it.isFull } != saved?.crop
+            )
+        )
+    val maxStart = (durationMs - effectiveLength).coerceAtLeast(0L)
 
+    // Own audio session, so a volume boost (above 100 %) can be heard here too.
+    val audioSession = remember {
+        context.getSystemService(AudioManager::class.java)?.generateAudioSessionId() ?: 0
+    }
     val player = remember {
-        ExoPlayer.Builder(context).build().apply { repeatMode = Player.REPEAT_MODE_OFF }
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_OFF
+            if (audioSession > 0) setAudioSessionId(audioSession)
+        }
+    }
+    val enhancer = remember {
+        if (audioSession > 0) runCatching { LoudnessEnhancer(audioSession) }.getOrNull() else null
     }
     val currentUri by rememberUpdatedState(draftUri)
+    val currentLength by rememberUpdatedState(effectiveLength)
 
     fun chooseVideo(video: VideoRef) {
         val s = saved
         if (s != null && s.uri == video.uri) {
             startMs = s.startMs
             durationMs = if (s.durationMs > 0) s.durationMs else video.durationMs
+            crop = s.crop
         } else {
             startMs = 0L
             durationMs = video.durationMs
+            crop = null // a crop belongs to one video's picture; length and volume stay
         }
+        cropMode = false
         draftUri = video.uri
     }
 
@@ -154,7 +200,8 @@ private fun DayEditor(
             vm.clear(date)
         } else {
             val name = draftVideo?.name ?: saved?.name ?: "video"
-            vm.saveDay(date, uri, name, startMs, durationMs)
+            vm.saveDay(date, uri, name, startMs, durationMs, lengthOverride, volume, crop)
+            cropMode = false
         }
     }
 
@@ -162,6 +209,10 @@ private fun DayEditor(
         draftUri = saved?.uri
         startMs = saved?.startMs ?: 0L
         durationMs = saved?.durationMs ?: 0L
+        lengthOverride = saved?.lengthMs
+        volume = saved?.volume ?: 1f
+        crop = saved?.crop
+        cropMode = false
         player.seekTo(startMs)
     }
 
@@ -194,6 +245,12 @@ private fun DayEditor(
                 }
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoAspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 playerError = error.errorCodeName + (error.cause?.message?.let { ": $it" } ?: "")
             }
@@ -202,12 +259,14 @@ private fun DayEditor(
         onDispose {
             player.removeListener(listener)
             player.release()
+            enhancer?.release()
         }
     }
 
     // Load the draft video and jump to its second.
     LaunchedEffect(draftUri) {
         playerError = null
+        videoAspect = 0f
         val uri = draftUri
         if (uri == null) {
             player.stop()
@@ -224,13 +283,28 @@ private fun DayEditor(
     LaunchedEffect(player) {
         while (true) {
             if (!dragging && !browsing && currentUri != null) {
-                val pastEnd = player.isPlaying && player.currentPosition >= startMs + CLIP_MS
+                val pastEnd = player.isPlaying && player.currentPosition >= startMs + currentLength
                 if (pastEnd || player.playbackState == Player.STATE_ENDED) {
                     player.seekTo(startMs)
                     player.play()
                 }
             }
             delay(30)
+        }
+    }
+
+    // Up to 100 % through the player's volume; above that through a loudness enhancer.
+    LaunchedEffect(volume) {
+        player.volume = volume.coerceAtMost(1f)
+        enhancer?.let { e ->
+            runCatching {
+                if (volume > 1f) {
+                    e.setTargetGain((2000 * log10(volume)).roundToInt()) // millibels
+                    e.setEnabled(true)
+                } else {
+                    e.setEnabled(false)
+                }
+            }
         }
     }
 
@@ -314,6 +388,16 @@ private fun DayEditor(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    val shownCrop = crop
+                    if (videoAspect > 0f && (cropMode || shownCrop != null)) {
+                        CropOverlay(
+                            videoAspect = videoAspect,
+                            crop = shownCrop ?: CropRect.FULL,
+                            editable = cropMode,
+                            ratio = cropLock?.let { normalizedRatio(it, videoAspect) },
+                            onChange = { crop = it },
+                        )
+                    }
                 } else {
                     Text(
                         when {
@@ -337,7 +421,8 @@ private fun DayEditor(
                 }
                 if (draftUri != null) {
                     Text(
-                        "Second starts at ${formatSeconds(startMs)} of ${if (durationMs > 0) formatSeconds(durationMs) else "?"}",
+                        "Starts at ${formatSeconds(startMs)} of ${if (durationMs > 0) formatSeconds(durationMs) else "?"}" +
+                            ", ${formatSeconds(effectiveLength)} long",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Slider(
@@ -365,6 +450,26 @@ private fun DayEditor(
                             ) { Text(label) }
                         }
                     }
+
+                    DayOptions(
+                        defaultLength = defaultLength,
+                        lengthOverride = lengthOverride,
+                        onLengthOverride = { lengthOverride = it },
+                        videoShorterMs = durationMs.takeIf { it in 1 until wantedLength },
+                        volume = volume,
+                        onVolume = { volume = it },
+                        crop = crop,
+                        cropMode = cropMode,
+                        cropLock = cropLock,
+                        outputRatio = vm.settings.orientation.width.toFloat() / vm.settings.orientation.height,
+                        canCrop = videoAspect > 0f,
+                        onCropMode = { cropMode = it },
+                        onCropLock = { lock ->
+                            cropLock = lock
+                            crop = if (lock == null) crop else fitCrop(normalizedRatio(lock, videoAspect))
+                        },
+                        onResetCrop = { crop = null; cropLock = null },
+                    )
                 }
 
                 Row(
@@ -386,9 +491,9 @@ private fun DayEditor(
                     when {
                         dirty -> "Unsaved changes"
                         saved == null -> "Nothing saved for this day"
-                        date in vm.cutting -> "Saved, storing the second on the phone…"
-                        saved.existingClip() != null -> "Saved, the second is stored on the phone"
-                        cutFailed -> "Saved, but the second couldn't be stored yet: the original video " +
+                        date in vm.cutting -> "Saved, storing it on the phone…"
+                        saved.clipIsCurrent(defaultLength) -> "Saved, stored on the phone"
+                        cutFailed -> "Saved, but it couldn't be stored yet: the original video " +
                             "must be reachable (needs internet if it's only in Google Photos)"
                         else -> "Saved"
                     },
@@ -466,6 +571,100 @@ private fun DayEditor(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** Length, volume and crop for the day. */
+@Composable
+private fun DayOptions(
+    defaultLength: Long,
+    lengthOverride: Long?,
+    onLengthOverride: (Long?) -> Unit,
+    videoShorterMs: Long?,
+    volume: Float,
+    onVolume: (Float) -> Unit,
+    crop: CropRect?,
+    cropMode: Boolean,
+    cropLock: Float?,
+    outputRatio: Float,
+    canCrop: Boolean,
+    onCropMode: (Boolean) -> Unit,
+    onCropLock: (Float?) -> Unit,
+    onResetCrop: () -> Unit,
+) {
+    val hint = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        HorizontalDivider()
+
+        // Length
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Own length for this day", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (lengthOverride == null) "Uses the default, ${plainSeconds(defaultLength)} s" else "Default is ${plainSeconds(defaultLength)} s",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = hint,
+                )
+            }
+            Switch(
+                checked = lengthOverride != null,
+                onCheckedChange = { on -> onLengthOverride(if (on) defaultLength else null) },
+            )
+        }
+        if (lengthOverride != null) {
+            SecondsField(lengthOverride, { onLengthOverride(it) }, Modifier.padding(top = 4.dp))
+        }
+        if (videoShorterMs != null) {
+            Text(
+                "The video is only ${formatSeconds(videoShorterMs)} long, so this day uses all of it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hint,
+            )
+        }
+
+        // Volume
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Volume ${(volume * 100).roundToInt()} %", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = { onVolume(0f) }, enabled = volume != 0f) { Text("Mute") }
+            TextButton(onClick = { onVolume(1f) }, enabled = volume != 1f) { Text("100 %") }
+        }
+        Slider(
+            value = volume,
+            // Snap to 5 %.
+            onValueChange = { onVolume((it * 20).roundToInt() / 20f) },
+            valueRange = 0f..MAX_VOLUME,
+        )
+
+        // Crop
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Crop", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (crop != null) TextButton(onClick = onResetCrop) { Text("Reset") }
+            OutlinedButton(onClick = { onCropMode(!cropMode) }, enabled = canCrop) {
+                Text(if (cropMode) "Done" else if (crop == null) "Crop" else "Edit crop")
+            }
+        }
+        if (cropMode) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf<Pair<String, Float?>>("Free" to null, "Video shape" to outputRatio, "Square" to 1f)
+                    .forEach { (label, lock) ->
+                        FilterChip(
+                            selected = cropLock == lock,
+                            onClick = { onCropLock(lock) },
+                            label = { Text(label) },
+                        )
+                    }
+            }
+            Text(
+                "Drag inside the frame to move it, drag a corner to resize. \"Video shape\" fills the " +
+                    "exported video without black bars.",
+                style = MaterialTheme.typography.bodySmall,
+                color = hint,
+            )
         }
     }
 }

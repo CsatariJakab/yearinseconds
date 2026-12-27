@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import fi.jakab.yearinseconds.data.CropRect
 import fi.jakab.yearinseconds.data.MediaRepository
 import fi.jakab.yearinseconds.data.OutputSettings
 import fi.jakab.yearinseconds.data.PersistedState
@@ -18,8 +19,11 @@ import fi.jakab.yearinseconds.data.VideoRef
 import fi.jakab.yearinseconds.data.YearData
 import fi.jakab.yearinseconds.data.buildTimeline
 import fi.jakab.yearinseconds.export.ClipCutter
+import fi.jakab.yearinseconds.export.ExportItem
+import fi.jakab.yearinseconds.export.ExportSource
 import fi.jakab.yearinseconds.export.Exporter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -45,6 +49,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val exporter = Exporter(app)
     private val cutter = ClipCutter(app)
     private val cutLock = Mutex()
+    private var restoreJob: Job? = null
 
     var year by mutableIntStateOf(LocalDate.now().year)
         private set
@@ -128,23 +133,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selections.filterValues { it.uri == uri }.keys.sorted()
 
     fun updateSettings(s: OutputSettings) {
+        val lengthChanged = s.defaultLengthMs != settings.defaultLengthMs
         settings = s
         persist()
+        // Days using the default length need their stored clip re-made. Wait until typing stops.
+        if (lengthChanged) {
+            restoreJob?.cancel()
+            restoreJob = viewModelScope.launch {
+                delay(1500)
+                ensureClips(year)
+                years.keys.filter { it != year }.sorted().forEach { ensureClips(it) }
+            }
+        }
     }
 
     /**
-     * Stores the day's chosen video and second (only the day editor's Save calls this), then cuts
-     * that second into app storage in the background. A previous clip of the day is replaced.
+     * Stores the day's choices (only the day editor's Save calls this), then stores the moment
+     * into app storage in the background. With another video, the old clip goes right away;
+     * otherwise it is kept (and used offline) until the new one is ready.
      */
-    fun saveDay(date: LocalDate, uri: String, name: String, startMs: Long, durationMs: Long) {
+    fun saveDay(
+        date: LocalDate,
+        uri: String,
+        name: String,
+        startMs: Long,
+        durationMs: Long,
+        lengthMs: Long?,
+        volume: Float,
+        crop: CropRect?,
+    ) {
         val old = selections[date]
-        val unchanged = old != null && old.uri == uri && old.startMs == startMs
-        if (!unchanged) old?.deleteStoredFiles()
-        val clipPath = if (unchanged) old?.clipPath else null
-        val thumbPath = if (unchanged) old?.thumbPath else null
-        mutateYear { data ->
-            data.copy(selections = data.selections + (date to Selection(uri, name, startMs, durationMs, clipPath, thumbPath)))
-        }
+        val sameVideo = old != null && old.uri == uri
+        if (!sameVideo) old?.deleteStoredFiles()
+        val selection = Selection(
+            uri = uri,
+            name = name,
+            startMs = startMs,
+            durationMs = durationMs,
+            clipPath = if (sameVideo) old?.clipPath else null,
+            thumbPath = if (sameVideo) old?.thumbPath else null,
+            lengthMs = lengthMs,
+            volume = volume,
+            crop = crop?.takeUnless { it.isFull },
+            clipSpec = if (sameVideo) old?.storedSpec() else null,
+        )
+        mutateYear { data -> data.copy(selections = data.selections + (date to selection)) }
         cutFailed = cutFailed - date
         scheduleCut(year, date)
     }
@@ -190,10 +223,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun projectDayCount(projectYear: Int): Int = years[projectYear]?.selections?.size ?: 0
 
-    /** Queues every saved day of [forYear] whose second isn't stored (or has no thumbnail) yet. */
+    /** Queues every saved day of [forYear] whose clip is missing, out of date, or has no thumbnail. */
     private fun ensureClips(forYear: Int) {
+        val defaultLength = settings.defaultLengthMs
         years[forYear]?.selections?.forEach { (date, sel) ->
-            if (sel.existingClip() == null || sel.existingThumb() == null) scheduleCut(forYear, date)
+            if (!sel.clipIsCurrent(defaultLength) || sel.existingThumb() == null) scheduleCut(forYear, date)
         }
     }
 
@@ -202,15 +236,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             cutLock.withLock {
                 val sel = years[forYear]?.selections?.get(date) ?: return@withLock
+                val defaultLength = settings.defaultLengthMs
+                val spec = sel.spec(defaultLength)
                 val existing = sel.existingClip()
-                if (existing != null) {
-                    // Clip from an earlier run, only the thumbnail is missing.
+                if (existing != null && sel.clipIsCurrent(defaultLength)) {
+                    // Clip is up to date; only the thumbnail may be missing.
                     if (sel.existingThumb() == null) {
                         val thumb = cutter.makeThumbnail(existing) ?: return@withLock
                         val data = years[forYear] ?: return@withLock
                         val now = data.selections[date] ?: return@withLock
                         if (now.clipPath == sel.clipPath) {
-                            years = years + (forYear to data.copy(selections = data.selections + (date to now.copy(thumbPath = thumb.absolutePath))))
+                            years = years + (forYear to data.copy(selections = data.selections + (date to now.copy(
+                                thumbPath = thumb.absolutePath,
+                                clipSpec = now.storedSpec(),
+                            ))))
                             persist()
                         }
                     }
@@ -218,21 +257,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 cutting = cutting + date
                 val out = File(clipsDir(forYear), "${date}_${System.currentTimeMillis()}.mp4")
-                val result = runCatching { cutter.cut(Uri.parse(sel.uri), sel.clampedStartMs(), out) }
+                val length = sel.effectiveLengthMs(defaultLength)
+                val result = runCatching {
+                    cutter.cut(Uri.parse(sel.uri), sel.clampedStartMs(length), length, sel.crop, sel.volume, out)
+                }
                 cutting = cutting - date
-                val now = years[forYear]?.selections?.get(date)
-                if (result.isSuccess && now != null && now.uri == sel.uri && now.startMs == sel.startMs) {
+                val data = years[forYear]
+                val latest = data?.selections?.get(date)
+                if (result.isSuccess && data != null && latest != null && latest.spec(settings.defaultLengthMs) == spec) {
                     val thumb = cutter.makeThumbnail(out)
-                    val data = years[forYear] ?: return@withLock
-                    val latest = data.selections[date] ?: return@withLock
+                    // The new clip replaces the old one.
+                    if (latest.clipPath != out.absolutePath) latest.deleteStoredFiles()
                     years = years + (forYear to data.copy(selections = data.selections + (date to latest.copy(
                         clipPath = out.absolutePath,
                         thumbPath = thumb?.absolutePath,
+                        clipSpec = spec,
                     ))))
                     persist()
                 } else {
                     out.delete()
                     if (result.isFailure && forYear == year) cutFailed = cutFailed + date
+                    // Choices changed while cutting: cut again for the new ones.
+                    if (result.isSuccess && latest != null) scheduleCut(forYear, date)
                 }
             }
         }
@@ -277,11 +323,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exportState = ExportState.Running(null)
 
         viewModelScope.launch {
-            val unreadable = withContext(Dispatchers.IO) {
-                timeline.filter { e ->
-                    e.selection?.let { it.existingClip() == null && !media.canOpen(it.uri) } == true
-                }.map { it.date }
+            // Per day: the stored clip if it matches the current choices, else the original
+            // (cut/crop/volume applied during export), else an older stored clip if that's all there is.
+            val defaultLength = exportSettings.defaultLengthMs
+            val resolved = withContext(Dispatchers.IO) {
+                timeline.map { e ->
+                    val sel = e.selection
+                    val clip = sel.existingClip()
+                    e.date to when {
+                        clip != null && sel.clipIsCurrent(defaultLength) -> ExportSource.Clip(clip)
+                        media.canOpen(sel.uri) -> ExportSource.Original(sel)
+                        clip != null -> ExportSource.Clip(clip)
+                        else -> null
+                    }
+                }
             }
+            val unreadable = resolved.filter { it.second == null }.map { it.first }
+            val days = resolved.mapNotNull { (date, src) -> src?.let { ExportItem(date, it) } }
             if (exportState != ExportState.Running(null)) return@launch // cancelled meanwhile
             if (unreadable.isNotEmpty()) {
                 exportState = ExportState.Failed(
@@ -295,7 +353,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val name = "YearInSeconds_${exportYear}_" +
                 LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + ".mp4"
             try {
-                exporter.start(timeline, exportSettings, output) { result ->
+                exporter.start(days, exportSettings, output) { result ->
                     result.onSuccess { file ->
                         viewModelScope.launch {
                             exportState = try {

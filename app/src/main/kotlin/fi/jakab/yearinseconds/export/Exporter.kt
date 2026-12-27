@@ -8,7 +8,9 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import androidx.annotation.OptIn
+import android.net.Uri
 import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
@@ -28,17 +30,28 @@ import fi.jakab.yearinseconds.data.Corner
 import fi.jakab.yearinseconds.data.DATE_MARGIN_FRACTION
 import fi.jakab.yearinseconds.data.DATE_TEXT_FRACTION
 import fi.jakab.yearinseconds.data.OutputSettings
-import fi.jakab.yearinseconds.data.TimelineEntry
-import fi.jakab.yearinseconds.data.blackClipUri
+import fi.jakab.yearinseconds.data.Selection
 import fi.jakab.yearinseconds.data.dateFormatter
-import fi.jakab.yearinseconds.data.toMediaItem
+import fi.jakab.yearinseconds.data.originalItem
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Where a day's moment comes from in the export. */
+sealed interface ExportSource {
+    /** The stored clip: already cut, cropped and volume-adjusted. */
+    data class Clip(val file: File) : ExportSource
+
+    /** The original video, when no up-to-date clip is stored: cut, crop and volume applied here. */
+    data class Original(val selection: Selection) : ExportSource
+}
+
+data class ExportItem(val date: LocalDate, val source: ExportSource)
+
 /**
- * Builds the year video with Media3 Transformer: one sequence of 1 s clips, each scaled into
- * the output frame and optionally stamped with its date. Must be used from the main thread.
+ * Builds the year video with Media3 Transformer: one sequence of the filled days' moments, each
+ * scaled into the output frame and optionally stamped with its date. Must be used from the main thread.
  */
 @OptIn(UnstableApi::class)
 class Exporter(private val context: Context) {
@@ -48,7 +61,7 @@ class Exporter(private val context: Context) {
     val isRunning: Boolean get() = transformer != null
 
     fun start(
-        timeline: List<TimelineEntry>,
+        days: List<ExportItem>,
         settings: OutputSettings,
         output: File,
         onDone: (Result<File>) -> Unit,
@@ -58,20 +71,27 @@ class Exporter(private val context: Context) {
 
         val width = settings.orientation.width
         val height = settings.orientation.height
-        val black = blackClipUri(context)
         val formatter = dateFormatter(settings.datePattern)
 
-        val items = timeline.map { entry ->
-            val effects = mutableListOf<Effect>(
-                Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT)
-            )
+        val items = days.map { day ->
+            val effects = mutableListOf<Effect>()
+            val audio = mutableListOf<androidx.media3.common.audio.AudioProcessor>()
+            val mediaItem = when (val src = day.source) {
+                is ExportSource.Clip -> MediaItem.fromUri(Uri.fromFile(src.file))
+                is ExportSource.Original -> {
+                    cropEffect(src.selection.crop)?.let { effects += it }
+                    volumeProcessor(src.selection.volume)?.let { audio += it }
+                    originalItem(src.selection, settings.defaultLengthMs)
+                }
+            }
+            effects += Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT)
             if (settings.showDate) {
-                val label = dateOverlay(entry.date.format(formatter), settings.corner, width, height)
+                val label = dateOverlay(day.date.format(formatter), settings.corner, width, height)
                 effects += OverlayEffect(listOf<TextureOverlay>(label))
             }
-            EditedMediaItem.Builder(entry.toMediaItem(black))
+            EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(!settings.keepAudio)
-                .setEffects(Effects(emptyList(), effects))
+                .setEffects(Effects(audio, effects))
                 .build()
         }
 

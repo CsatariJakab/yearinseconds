@@ -46,26 +46,26 @@ import fi.jakab.yearinseconds.data.Corner
 import fi.jakab.yearinseconds.data.DATE_MARGIN_FRACTION
 import fi.jakab.yearinseconds.data.DATE_TEXT_FRACTION
 import fi.jakab.yearinseconds.data.OutputSettings
-import fi.jakab.yearinseconds.data.blackClipUri
 import fi.jakab.yearinseconds.data.buildTimeline
 import fi.jakab.yearinseconds.data.dateFormatter
-import fi.jakab.yearinseconds.data.toMediaItem
+import fi.jakab.yearinseconds.data.emptyDaysUpToLast
+import fi.jakab.yearinseconds.data.toPreviewItem
 import java.time.LocalDate
 
-/** Plays the video as it will be exported: 1 Jan to the last filled day, black for gaps. */
+/** Plays the video as it will be exported: the filled days in date order. */
 @AndroidOptIn(UnstableApi::class)
 @Composable
 fun PreviewScreen(vm: AppViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val settings = vm.settings
     val timeline = remember { buildTimeline(vm.year, vm.selections) }
+    val emptyDays = remember { emptyDaysUpToLast(vm.year, vm.selections) }
     var index by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf<List<LocalDate>>(emptyList()) }
 
     val player = remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(player) {
-        val black = blackClipUri(context)
-        player.setMediaItems(timeline.map { it.toMediaItem(black) })
+        player.setMediaItems(timeline.map { it.toPreviewItem(settings.defaultLengthMs) })
         player.prepare()
         player.play()
         val listener = object : Player.Listener {
@@ -100,7 +100,7 @@ fun PreviewScreen(vm: AppViewModel, onBack: () -> Unit) {
                         Text("Preview")
                         if (current != null) {
                             Text(
-                                "Day ${index + 1} of ${timeline.size}" + if (current.selection == null) " (empty)" else "",
+                                "Day ${index + 1} of ${timeline.size}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -115,6 +115,14 @@ fun PreviewScreen(vm: AppViewModel, onBack: () -> Unit) {
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().background(Color.Black)) {
+            if (emptyDays > 0) {
+                Text(
+                    "$emptyDays day${if (emptyDays == 1) "" else "s"} without a video ${if (emptyDays == 1) "is" else "are"} skipped.",
+                    color = MaterialTheme.colorScheme.tertiary,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
             if (failed.isNotEmpty()) {
                 Text(
                     "Could not play: " + failed.joinToString { it.toString() },
