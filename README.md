@@ -1,7 +1,7 @@
 # Year in Seconds
 
-Android app that turns a year into a video made of one second per day
-(365 / 366 seconds for a full year).
+Android app that turns a year into a video made of a short moment per day
+(one second by default, so 365 / 366 seconds for a full year).
 
 ## What it does
 
@@ -12,10 +12,15 @@ Android app that turns a year into a video made of one second per day
     and opened scrolled to the day being edited. Videos already used on another day are marked.
   - **Google Photos**: Android's photo picker, which also shows cloud-only Google Photos videos.
     It always opens at the newest videos (no API can open it at a date).
-- **Day editor**: choose the video, then the second with a slider (0.1 s steps) and
-  −1 s / −0.1 s / +0.1 s / +1 s buttons. The chosen second loops while you adjust.
+- **Day editor**: choose the video, then where the moment starts with a slider (0.1 s steps) and
+  −1 s / −0.1 s / +0.1 s / +1 s buttons. The moment loops while you adjust. Per day you can also set:
+  - **Own length**: any length instead of the default (a day whose video is shorter uses all of it).
+  - **Volume**: 0–300 %, in 5 % steps (Mute / 100 % shortcuts). Boosts above 100 % are audible in the editor.
+  - **Crop**: drag a frame over the picture; free, the exported video's shape (fills it without black
+    bars) or square.
   Nothing is stored until you press **Save**; leaving with unsaved changes asks Save / Discard.
-- **Stored seconds**: on Save, the chosen second is cut into app storage (about 1-2 MB per day).
+- **Stored moments**: on Save, the day's moment is cut into app storage with its crop and volume
+  applied (about 1-2 MB per second). A changed default length re-stores the days that use it.
   Preview and export use these clips, so they work offline and keep working if the original is
   deleted or only in the cloud. Re-editing a day's second needs the original again.
 - **Projects per year**: switch years with the arrows; every year keeps its own days, clips and
@@ -25,9 +30,10 @@ Android app that turns a year into a video made of one second per day
   clips; it never decodes videos (decoding many full-size videos at once can tie up the phone's
   hardware decoders and leave every player in the app black). Other video thumbnails are decoded
   at most two at a time.
-- **Preview** plays 1 January up to the last filled day; empty days in between are black seconds.
-- **Settings**: date label on/off, date format, bottom-left or bottom-right corner,
-  portrait 1080×1920 or landscape 1920×1080, keep or drop the original sound.
+- **Preview** plays the filled days in date order. Empty days are left out, with a note saying how
+  many were skipped.
+- **Settings**: date label on/off, date format, bottom-left or bottom-right corner, default length
+  per day (any value, e.g. 1.5 s), portrait 1080×1920 or landscape 1920×1080, keep or drop the sound.
 - **Export** renders the same thing to an H.264/AAC MP4 with Media3 Transformer and saves it to
   `Movies/YearInSeconds`. HDR clips are tone-mapped to SDR; clips of the other shape get black bars.
 
