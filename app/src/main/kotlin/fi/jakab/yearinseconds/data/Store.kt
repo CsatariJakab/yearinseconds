@@ -68,6 +68,8 @@ class Store(context: Context) {
  * - 0.4 added the optional selection fields clipPath and thumbPath; selections without them get
  *   their clip cut on the next start.
  * - 0.5 added selection fields lengthMs, volume, crop, clipSpec and setting defaultLengthMs.
+ * - 0.6 added the optional "reminder" object (missing = off and not asked yet, so the prompt
+ *   appears once).
  *   Missing = 1 s default, original volume, whole frame; a 0.4 clip without clipSpec counts as
  *   made with exactly those, so it is kept as it is.
  */
@@ -123,6 +125,11 @@ internal object StateJson {
             })
         }
         root.put("years", years)
+        root.put("reminder", JSONObject().apply {
+            put("enabled", s.reminder.enabled)
+            put("minutesOfDay", s.reminder.minutesOfDay)
+            put("asked", s.reminder.asked)
+        })
         return root.toString()
     }
 
@@ -177,10 +184,18 @@ internal object StateJson {
             }
             years[year] = YearData(selections, picked)
         }
+        val r = root.optJSONObject("reminder")
+        val reminderDefaults = ReminderSettings()
+        val reminder = if (r == null) reminderDefaults else ReminderSettings(
+            enabled = r.optBoolean("enabled", reminderDefaults.enabled),
+            minutesOfDay = r.optInt("minutesOfDay", reminderDefaults.minutesOfDay).coerceIn(0, 24 * 60 - 1),
+            asked = r.optBoolean("asked", reminderDefaults.asked),
+        )
         return PersistedState(
             year = root.optInt("year", LocalDate.now().year),
             settings = settings,
             years = years,
+            reminder = reminder,
         )
     }
 

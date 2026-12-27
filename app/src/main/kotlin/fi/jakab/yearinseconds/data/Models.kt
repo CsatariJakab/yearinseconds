@@ -151,8 +151,18 @@ data class YearData(
     val picked: Map<LocalDate, List<VideoRef>> = emptyMap(),
 )
 
+/** Daily "add today's video" notification. */
+data class ReminderSettings(
+    val enabled: Boolean = false,
+    /** Local time of day, in minutes after midnight. */
+    val minutesOfDay: Int = 20 * 60,
+    /** Whether the user has been asked once (the prompt shown after installing or updating). */
+    val asked: Boolean = false,
+)
+
 data class PersistedState(
     val year: Int,
     val settings: OutputSettings,
     val years: Map<Int, YearData>,
+    val reminder: ReminderSettings = ReminderSettings(),
 )

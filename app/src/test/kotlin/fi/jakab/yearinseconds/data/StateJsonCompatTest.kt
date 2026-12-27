@@ -129,4 +129,17 @@ class StateJsonCompatTest {
         val sel = StateJson.decode(bad).years.getValue(2026).selections.getValue(LocalDate.of(2026, 2, 2))
         assertNull(sel.crop)
     }
+
+    @Test
+    fun olderSavesHaveReminderOffAndNotAskedYet() {
+        val r = StateJson.decode(v04Save).reminder
+        assertEquals(false, r.enabled)
+        assertEquals(false, r.asked)
+    }
+
+    @Test
+    fun reminderRoundTrip() {
+        val state = StateJson.decode(v04Save).copy(reminder = ReminderSettings(enabled = true, minutesOfDay = 21 * 60 + 30, asked = true))
+        assertEquals(state.reminder, StateJson.decode(StateJson.encode(state)).reminder)
+    }
 }
