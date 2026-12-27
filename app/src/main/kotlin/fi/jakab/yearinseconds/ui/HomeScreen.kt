@@ -99,6 +99,9 @@ fun HomeScreen(
         calendarState.scrollToItem(monthHeaderIndex(year, if (today.year == year) today.monthValue else 1))
     }
 
+    // Asked once after installing or updating; the answer can be changed in Settings.
+    if (vm.loaded && !vm.reminder.asked) ReminderPrompt(vm)
+
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     if (confirmDelete) {

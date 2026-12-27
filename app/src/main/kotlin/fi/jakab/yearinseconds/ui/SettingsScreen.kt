@@ -27,6 +27,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import fi.jakab.yearinseconds.data.StateJson
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -115,8 +118,37 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
             SwitchRow("Keep the original sound", s.keepAudio) { vm.updateSettings(s.copy(keepAudio = it)) }
+
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+            SectionTitle("Reminder")
+            ReminderSettingsSection(vm)
+
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+            SectionTitle("About")
+            AboutSection()
         }
     }
+}
+
+/** App name and the installed version, e.g. "Version 0.6.0 (build 600)". */
+@Composable
+private fun AboutSection() {
+    val context = LocalContext.current
+    val info = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+    }
+    Text("Year in Seconds", style = MaterialTheme.typography.bodyLarge)
+    Text(
+        "Version ${info?.versionName ?: "?"} (build ${info?.longVersionCode ?: "?"})",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Text(
+        "Save format ${StateJson.VERSION}. Your projects stay on this phone.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

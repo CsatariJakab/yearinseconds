@@ -4,6 +4,20 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+/**
+ * App version: MAJOR.MINOR.PATCH
+ * - MAJOR: huge changes, e.g. projects that can't be carried over as they are
+ * - MINOR: new features or bigger changes
+ * - PATCH: small changes and fixes
+ * The build number (versionCode) is derived from it, so it always grows: 0.6.0 -> 600, 1.2.3 -> 10203.
+ * MINOR and PATCH must stay below 100.
+ */
+val appVersion = "0.6.0"
+val appVersionCode = appVersion.split(".").map { it.toInt() }.let { (major, minor, patch) ->
+    require(minor < 100 && patch < 100) { "MINOR and PATCH must be below 100" }
+    major * 10_000 + minor * 100 + patch
+}
+
 android {
     namespace = "fi.jakab.yearinseconds"
     compileSdk = 35
@@ -13,8 +27,8 @@ android {
         // Android 10+: scoped storage APIs (RELATIVE_PATH, IS_PENDING, loadThumbnail) without legacy branches.
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = appVersionCode
+        versionName = appVersion
     }
 
     buildTypes {
@@ -58,6 +72,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
 

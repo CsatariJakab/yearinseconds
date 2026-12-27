@@ -12,6 +12,8 @@ import fi.jakab.yearinseconds.data.CropRect
 import fi.jakab.yearinseconds.data.MediaRepository
 import fi.jakab.yearinseconds.data.OutputSettings
 import fi.jakab.yearinseconds.data.PersistedState
+import fi.jakab.yearinseconds.data.ReminderSettings
+import fi.jakab.yearinseconds.reminder.Reminders
 import fi.jakab.yearinseconds.data.Selection
 import fi.jakab.yearinseconds.data.Source
 import fi.jakab.yearinseconds.data.Store
@@ -55,6 +57,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var settings by mutableStateOf(OutputSettings())
         private set
+    var reminder by mutableStateOf(ReminderSettings())
+        private set
     private var years by mutableStateOf<Map<Int, YearData>>(emptyMap())
 
     /** Every video on the phone (all years), by recording day. */
@@ -89,8 +93,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 year = it.year
                 settings = it.settings
                 years = it.years
+                reminder = it.reminder
             }
             loaded = true
+            // Alarms don't survive a force-stop; re-sync on every start.
+            Reminders.schedule(getApplication(), reminder)
             refreshAccess()
             // Store every saved day that has no stored second yet (all years, e.g. saved by
             // an older version), the open year first.
@@ -119,6 +126,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun reloadDeviceVideos() {
         viewModelScope.launch { deviceVideos = media.queryDeviceVideos() }
+    }
+
+    /** Turns the daily reminder on/off or changes its time; also records that the user was asked. */
+    fun updateReminder(r: ReminderSettings) {
+        reminder = r
+        persist()
+        Reminders.schedule(getApplication(), r)
+    }
+
+    /** Shows [target]'s project (e.g. when opening a day from the reminder). */
+    fun showYear(target: Int) {
+        if (target != year) changeYear(target - year)
     }
 
     /** Each year is its own project; switching keeps everything of the other years. */
@@ -402,7 +421,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persist() {
         if (!loaded) return
-        val snapshot = PersistedState(year, settings, years)
+        val snapshot = PersistedState(year, settings, years, reminder)
         viewModelScope.launch { store.save(snapshot) }
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,12 +22,25 @@ sealed interface Screen {
 }
 
 @Composable
-fun YearApp(vm: AppViewModel = viewModel()) {
+fun YearApp(
+    openDate: LocalDate? = null,
+    onOpenDateHandled: () -> Unit = {},
+    vm: AppViewModel = viewModel(),
+) {
     MaterialTheme(colorScheme = darkColorScheme()) {
         var screen by remember { mutableStateOf<Screen>(Screen.Home) }
         // Kept here so the calendar stays where it was when coming back from a day.
         val calendarState = rememberLazyGridState()
         val goHome = { screen = Screen.Home }
+
+        // Tapped the reminder: go to that day (in its year's project).
+        LaunchedEffect(openDate, vm.loaded) {
+            val date = openDate ?: return@LaunchedEffect
+            if (!vm.loaded) return@LaunchedEffect
+            vm.showYear(date.year)
+            screen = Screen.Day(date)
+            onOpenDateHandled()
+        }
 
         val current = screen
         BackHandler(enabled = current != Screen.Home) {
