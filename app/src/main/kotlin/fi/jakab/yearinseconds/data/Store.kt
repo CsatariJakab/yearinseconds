@@ -64,8 +64,12 @@ class Store(context: Context) {
  *   unavoidable, bump [VERSION] and convert older versions in [decode].
  * - One unreadable entry is skipped instead of failing the whole file.
  *
- * Version 1 (app 0.1–0.4): 0.4 added the optional selection fields clipPath and thumbPath;
- * selections without them get their clip cut on the next start.
+ * Version 1 (app 0.1–0.5):
+ * - 0.4 added the optional selection fields clipPath and thumbPath; selections without them get
+ *   their clip cut on the next start.
+ * - 0.5 added selection fields lengthMs, volume, crop, clipSpec and setting defaultLengthMs.
+ *   Missing = 1 s default, original volume, whole frame; a 0.4 clip without clipSpec counts as
+ *   made with exactly those, so it is kept as it is.
  */
 internal object StateJson {
 
@@ -81,6 +85,7 @@ internal object StateJson {
             put("corner", s.settings.corner.name)
             put("orientation", s.settings.orientation.name)
             put("keepAudio", s.settings.keepAudio)
+            put("defaultLengthMs", s.settings.defaultLengthMs)
         })
         val years = JSONObject()
         for ((year, data) in s.years) {
@@ -93,6 +98,17 @@ internal object StateJson {
                     put("durationMs", sel.durationMs)
                     if (sel.clipPath != null) put("clipPath", sel.clipPath)
                     if (sel.thumbPath != null) put("thumbPath", sel.thumbPath)
+                    if (sel.lengthMs != null) put("lengthMs", sel.lengthMs)
+                    if (sel.volume != 1f) put("volume", sel.volume.toDouble())
+                    sel.crop?.let { c ->
+                        put("crop", JSONObject().apply {
+                            put("left", c.left.toDouble())
+                            put("top", c.top.toDouble())
+                            put("right", c.right.toDouble())
+                            put("bottom", c.bottom.toDouble())
+                        })
+                    }
+                    if (sel.clipSpec != null) put("clipSpec", sel.clipSpec)
                 })
             }
             val picked = JSONObject()
@@ -120,6 +136,8 @@ internal object StateJson {
             corner = enumOr(s.optString("corner"), defaults.corner),
             orientation = enumOr(s.optString("orientation"), defaults.orientation),
             keepAudio = s.optBoolean("keepAudio", defaults.keepAudio),
+            defaultLengthMs = s.optLong("defaultLengthMs", defaults.defaultLengthMs)
+                .coerceIn(MIN_LENGTH_MS, MAX_LENGTH_MS),
         )
         val years = HashMap<Int, YearData>()
         val yearsJson = root.optJSONObject("years") ?: JSONObject()
@@ -140,6 +158,10 @@ internal object StateJson {
                         durationMs = o.optLong("durationMs", 0L),
                         clipPath = if (o.has("clipPath")) o.getString("clipPath") else null,
                         thumbPath = if (o.has("thumbPath")) o.getString("thumbPath") else null,
+                        lengthMs = if (o.has("lengthMs")) o.getLong("lengthMs").coerceIn(MIN_LENGTH_MS, MAX_LENGTH_MS) else null,
+                        volume = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, MAX_VOLUME),
+                        crop = o.optJSONObject("crop")?.let { cropFromJson(it) },
+                        clipSpec = if (o.has("clipSpec")) o.getString("clipSpec") else null,
                     )
                 }.getOrNull() ?: continue
             }
@@ -177,6 +199,15 @@ internal object StateJson {
         durationMs = o.optLong("durationMs", 0L),
         source = enumOr(o.optString("source"), Source.PICKED),
     )
+
+    /** An invalid crop is dropped (whole frame) rather than failing the day. */
+    private fun cropFromJson(o: JSONObject): CropRect? = runCatching {
+        val c = CropRect(
+            o.getDouble("left").toFloat(), o.getDouble("top").toFloat(),
+            o.getDouble("right").toFloat(), o.getDouble("bottom").toFloat(),
+        )
+        c.takeIf { it.left >= 0f && it.top >= 0f && it.right <= 1f && it.bottom <= 1f && it.width > 0f && it.height > 0f }
+    }.getOrNull()
 
     private fun parseDate(s: String): LocalDate? = runCatching { LocalDate.parse(s) }.getOrNull()
 
