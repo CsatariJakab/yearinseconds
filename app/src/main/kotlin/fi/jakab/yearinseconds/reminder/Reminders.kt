@@ -22,8 +22,6 @@ import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
 /**
  * The daily reminder: an inexact alarm at the chosen time (Android may deliver it a little late to
@@ -77,11 +75,9 @@ object Reminders {
         val content = PendingIntent.getActivity(
             context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val dateText = today.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Add today's moment")
-            .setContentText("Nothing saved for $dateText yet. Tap to choose a video.")
             .setContentIntent(content)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

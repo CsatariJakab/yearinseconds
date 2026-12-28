@@ -12,7 +12,7 @@ plugins {
  * The build number (versionCode) is derived from it, so it always grows: 0.6.0 -> 600, 1.2.3 -> 10203.
  * MINOR and PATCH must stay below 100.
  */
-val appVersion = "0.6.1"
+val appVersion = "0.6.2"
 val appVersionCode = appVersion.split(".").map { it.toInt() }.let { (major, minor, patch) ->
     require(minor < 100 && patch < 100) { "MINOR and PATCH must be below 100" }
     major * 10_000 + minor * 100 + patch
