@@ -72,10 +72,7 @@ fun ReminderPrompt(vm: AppViewModel) {
         title = { Text("Daily reminder?") },
         text = {
             Column {
-                Text(
-                    "Get a notification each day you haven't added a video yet. It comes around the time " +
-                        "you choose, when the phone is on (Android may deliver it a little late to save battery)."
-                )
+                Text("Get a notification each day.")
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Remind me at ${formatTimeOfDay(minutes)}", modifier = Modifier.weight(1f))
@@ -83,7 +80,7 @@ fun ReminderPrompt(vm: AppViewModel) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "You can turn it on or off and change the time any time in Settings.",
+                    "You can turn it on/off and change the reminder time in Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
