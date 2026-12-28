@@ -3,6 +3,8 @@
 Android app that turns a year into a video made of a short moment per day
 (one second by default, so 365 / 366 seconds for a full year).
 
+Built with AI assistance.
+
 ## What it does
 
 - **Calendar** of the year. Each day shows the frame you picked, or a dot if videos exist for it.
